@@ -929,9 +929,10 @@ def _progress_rows(lib, state):
     metas = lib.get_metas(video["meta_key"] for video in videos)
     television = lib.ivys_progress(3 * HOME_ROW)
     following = app_discover.next_up_entries(lib, state)
+    aliases = app_discover.series_aliases(lib)   # díl seriálu z Objevuj puštěný jinudy patří k jeho kartě
     for name, episodes in (("Filmy", False), ("Seriály", True)):
         found = [(video["last_played"] or 0,
-                  app_discover.series_key(lib, video) if episodes else video["id"],
+                  app_discover.series_key(lib, video, aliases) if episodes else video["id"],
                   _resume_now(_video_card(video, metas.get(video["meta_key"]), state)))
                  for video in videos if (video["kind"] == "episode") == episodes]
         found += [(row["last_played"] or 0, "ivys:%s" % (row["show_id"] if episodes else row["idec"]),

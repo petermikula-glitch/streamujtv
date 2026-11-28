@@ -2050,6 +2050,10 @@ def _series_rows(params, state, last=None):
     client = _tmdb()
     tmdb_id = int(params["id"])
     title = params.get("title") or ""
+    with api._library() as lib:
+        history = series_history(lib, "tv:%s" % tmdb_id, state)
+    if history:
+        last = max(history, key=lambda place: (history[place]["played"], place))[0]   # naposledy sledovaná řada
     seasons = client.seasons(tmdb_id)
     numbers = [season["number"] for season in seasons]
     start = 0
@@ -2070,8 +2074,11 @@ def _series_rows(params, state, last=None):
             played = _played_episodes(lib, tmdb_id, season["number"], numbers)
         cards = []
         for number in numbers:
-            card = _episode_card(params, season["number"], number, episodes[number], state, played.get(number))
-            order.append((card, played.get(number), (len(rows), len(cards))))
+            # díl přehraný odkudkoli (i z hledání nebo katalogu) nese svůj stav zhlédnutí
+            seen = history.get((season["number"], int(number))) if str(number).isdigit() else None
+            vid = seen["vid"] if seen else played.get(number)
+            card = _episode_card(params, season["number"], number, episodes[number], state, vid)
+            order.append((card, vid, (len(rows), len(cards)), seen))
             cards.append(card)
         rows.append({"title": "%s (%d dílů)" % (season["title"], len(cards)), "items": cards})
     rest = [api._card(season["title"], api._target(
@@ -2083,9 +2090,19 @@ def _series_rows(params, state, last=None):
         rows.append({"title": "Další řady", "items": rest})
     if not order:
         return rows, None, None
-    # rozkoukaný díl má přednost; jinak díl po posledním zhlédnutém; jinak první
-    unfinished = [index for index, entry in enumerate(order) if entry[1] and state["resume"].get(entry[1])]
+    # Rozhoduje naposledy přehraný díl: rozkoukaný → pokračovat v něm, zhlédnutý → další v pořadí.
+    # (Dřív měl přednost kterýkoli rozkoukaný díl – i dávno opuštěný – a díly puštěné jinudy než
+    # z Objevuj se nepočítaly: nabízel se díl, který už byl zhlédnutý.)
+    unfinished = [index for index, entry in enumerate(order) if entry[1] and state["resume"].get(entry[1])
+                  and entry[1] not in state["watched"]]
     watched = [index for index, entry in enumerate(order) if entry[1] and entry[1] in state["watched"]]
+    recent = max((index for index, entry in enumerate(order) if entry[3]),
+                 key=lambda index: (order[index][3]["played"], index), default=None)   # při shodě pozdější díl
+    if recent is not None and order[recent][3]["resume"]:
+        unfinished = [recent]
+    elif recent is not None and order[recent][3]["watched"]:
+        later = [index for index in range(recent + 1, len(order)) if index not in watched]
+        unfinished, watched = [], [later[0] - 1] if later else watched
     if unfinished:
         chosen, verb = order[unfinished[-1]], "Pokračovat"
     elif watched and watched[-1] + 1 < len(order):
@@ -2526,10 +2543,59 @@ def play_next(params):
     return {"next": None}
 
 
-def series_key(lib, video):
+def series_key(lib, video, aliases=None):
     """Čím se pozná seriál, ke kterému díl patří: titul z Objevuj („tv:1399“), když se díl pustil odtamtud,
-    jinak seriál z katalogu (``meta_key``). Podle toho má každý seriál v Rozkoukaných jen jednu kartu."""
-    return api._title_of(lib.get_kv(api.ART_PREFIX + video["id"]) or "") or video.get("meta_key") or video["id"]
+    jinak seriál z katalogu (``meta_key``) – a když je ten v ``aliases`` (viz ``series_aliases``), zase
+    titul z Objevuj. Podle toho má každý seriál v Rozkoukaných jen jednu kartu."""
+    title = api._title_of(lib.get_kv(api.ART_PREFIX + video["id"]) or "")
+    meta = video.get("meta_key") or ""
+    return title or (aliases or {}).get(meta) or meta or video["id"]
+
+
+def series_aliases(lib):
+    """Seriály z Objevuj podle seriálu v katalogu: ``{"show:<klíč názvu>": "tv:<id>"}``. Díl puštěný
+    jinudy (hledání na Přehraj.to, katalog) tak patří k témuž seriálu – dřív měl seriál v Rozkoukaných
+    dvě karty a ta z Objevuj o takovém dílu nevěděla (nabízela díl, který už byl zhlédnutý)."""
+    aliases = {}
+    for tmdb_id in _recent_series(lib):
+        info = _title_info(lib, "tv", tmdb_id) or {}
+        for name in (info.get("title"), info.get("orig")):
+            if name:
+                aliases.setdefault("show:" + nameparser.show_key(name), "tv:%s" % tmdb_id)
+    return aliases
+
+
+def _episode_of(lib, video):
+    """(řada, díl) přehraného videa: z volby titulu, když se pustilo z Objevuj, jinak z názvu souboru."""
+    parts = (lib.get_kv(api.ART_PREFIX + video["id"]) or "").split(":")
+    if len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
+        return int(parts[2]), int(parts[3])
+    if video.get("kind") == "episode" and video.get("episode"):
+        return int(video.get("season") or 1), int(video["episode"])
+    return None
+
+
+def series_history(lib, key, state, aliases=None, limit=400):
+    """Přehrané díly seriálu ``key`` („tv:<id>“), ať se pustily odkudkoli:
+    ``{(řada, díl): {"vid", "played", "watched", "resume"}}``. U dílu přehraného ve víc verzích
+    rozhoduje zhlédnutá verze, jinak naposledy přehraná."""
+    aliases = series_aliases(lib) if aliases is None else aliases
+    found = {}
+    for video in lib.history_videos(limit=limit, include_search=True):
+        if video["kind"] != "episode" or series_key(lib, video, aliases) != key:
+            continue
+        place = _episode_of(lib, video)
+        if not place:
+            continue
+        seen = video["id"] in state["watched"]
+        entry = found.setdefault(place, {"vid": video["id"], "played": video.get("last_played") or 0,
+                                         "watched": seen, "resume": False})
+        if seen and not entry["watched"]:
+            entry.update(vid=video["id"], watched=True)   # zhlédnutá verze má přednost
+        entry["played"] = max(entry["played"], video.get("last_played") or 0)
+    for entry in found.values():
+        entry["resume"] = not entry["watched"] and bool(state["resume"].get(entry["vid"]))
+    return found
 
 
 def next_up_entries(lib, state, limit=10):
@@ -2557,10 +2623,10 @@ def next_up_entries(lib, state, limit=10):
                             "page": False})
     # Seriál z Objevuj: jedna karta s jeho plakátem, dokud se nedokouká poslední díl poslední řady.
     # Klepnutí pokračuje rozkoukaným dílem, jinak pustí další v pořadí (``discover_series_play``).
-    latest = {}
+    latest, aliases = {}, series_aliases(lib)
     for video in lib.history_videos(limit=100, include_search=True):
         if video["kind"] == "episode":
-            latest.setdefault(series_key(lib, video), video)   # naposledy přehraný díl každého seriálu
+            latest.setdefault(series_key(lib, video, aliases), video)   # naposledy přehraný díl každého seriálu
     for tmdb_id in _recent_series(lib):
         info = _title_info(lib, "tv", tmdb_id)
         if not info:
@@ -2570,8 +2636,9 @@ def next_up_entries(lib, state, limit=10):
                            info.get("poster") or "", info.get("orig") or "", state)
         page = card["target"]
         last = latest.get(key)
-        place = "%d×%02d" % (last["season"] or 1, last["episode"]) if last and last.get("episode") else ""
-        if last and state["resume"].get(last["id"]):
+        episode = _episode_of(lib, last) if last else None
+        place = "%d×%02d" % episode if episode else ""
+        if last and state["resume"].get(last["id"]) and last["id"] not in state["watched"]:
             card["subtitle"] = "Pokračovat · %s" % place if place else "Pokračovat ve sledování"
         else:
             card["subtitle"] = "Další díl po %s" % place if place else "Pokračovat ve sledování"

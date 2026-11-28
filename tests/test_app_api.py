@@ -4408,3 +4408,41 @@ def test_version_with_other_content_is_remembered_and_replaced(api, monkeypatch)
     assert app_api.app_discover.wrong_versions("movie:11") == {_web(n, "")["id"] for n in (71, 72, 73)}
     assert app_api.app_discover.wrong_versions("movie:12") == set()          # platí jen pro tento titul
     assert api.raw("play_wrong", track="1:x:0000000000000001", choice="")["ok"] is False   # video mimo Objevuj
+
+
+def test_episodes_played_from_search_count_for_the_discover_series(api, monkeypatch):
+    # Seriál z Objevuj, jehož další díly se pustily z hledání (bez stránky seriálu): v Rozkoukaných je
+    # jedna karta a pokračuje se naposledy přehraným dílem – nenabízí se díl, který už byl zhlédnutý.
+    api("settings_set", tmdb_key="k" * 32)
+    files = {(1, n): _web(60 + n, "Archa S01E0%d CZ" % n, 1200) for n in range(1, 6)}
+    _catalogue_search(monkeypatch, {"Archa S01E0%d" % n: [files[1, n]] for n in range(1, 6)})
+    _fake_tmdb(monkeypatch, {
+        "/tv/77": {"id": 77, "name": "Archa", "seasons": [{"season_number": 1, "name": "1. řada"}]},
+        "/tv/77/season/1": {"episodes": [{"episode_number": n, "name": "Díl %d" % n} for n in range(1, 6)]},
+    })
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    episode = {"kind": "tv", "id": 77, "title": "Archa", "year": 1996, "poster": "https://img/a.jpg", "orig": "",
+               "season": 1, "episode": 1}
+    first = api("discover_episode", **episode)["items"][0]                 # 1×01 ze stránky seriálu
+    stream = api("play", **first["target"]["params"])
+    api("progress_save", track=stream["track"], position=1200, total=1200, ended=True)
+    for number in (2, 3):                                                    # 1×02 a 1×03 z hledání
+        played = api("play", vid=files[1, number]["id"], web_result=files[1, number])
+        api("progress_save", track=played["track"], position=1200, total=1200, ended=True)
+    fourth = api("play", vid=files[1, 4]["id"], web_result=files[1, 4])      # 1×04 rozkoukaný z hledání
+    api("progress_save", track=fourth["track"], position=300, total=1200)
+
+    row = _section(api, "progress")["Seriály"]
+    assert _titles(row) == ["Archa"]                                         # jedna karta, ne dvě
+    assert row[0]["subtitle"] == "Pokračovat · 1×04"
+    play = api.raw(row[0]["target"]["call"], **row[0]["target"]["params"])
+    assert play["ok"] and play["data"]["track"] == fourth["track"]          # rozkoukaný díl, ne 1×02
+    page = api("discover_title", kind="tv", id=77, title="Archa")
+    assert (page["actions"][0]["title"], page["actions"][0]["subtitle"]) == ("Pokračovat", "1×04 · Díl 4")
+    episodes = page["rows"][0]["items"]
+    assert [card["watched"] for card in episodes[:4]] == [True, True, True, False]   # i díly z hledání
+
+    api("progress_save", track=fourth["track"], position=1200, total=1200, ended=True)
+    assert _section(api, "progress")["Seriály"][0]["subtitle"] == "Další díl po 1×04"
+    page = api("discover_title", kind="tv", id=77, title="Archa")
+    assert (page["actions"][0]["title"], page["actions"][0]["subtitle"]) == ("Přehrát další díl", "1×05 · Díl 5")
