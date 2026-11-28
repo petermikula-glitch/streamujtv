@@ -4446,3 +4446,25 @@ def test_episodes_played_from_search_count_for_the_discover_series(api, monkeypa
     assert _section(api, "progress")["Seriály"][0]["subtitle"] == "Další díl po 1×04"
     page = api("discover_title", kind="tv", id=77, title="Archa")
     assert (page["actions"][0]["title"], page["actions"][0]["subtitle"]) == ("Přehrát další díl", "1×05 · Díl 5")
+
+
+def test_episode_resumed_without_its_title_stays_with_the_discover_series(api, monkeypatch):
+    # Velký panel v Rozkoukaných a Pokračovat ve sledování na domovské obrazovce pouštějí jen soubor.
+    # Díl, který se dřív pustil z Objevuj, k seriálu patří dál: další díl se hledá podle seriálu.
+    api("settings_set", tmdb_key="k" * 32)
+    files = {n: _web(70 + n, "Archa S01E0%d CZ" % n, 1200) for n in (1, 2)}
+    _catalogue_search(monkeypatch, {"Archa S01E0%d" % n: [files[n]] for n in (1, 2)})
+    _fake_tmdb(monkeypatch, {
+        "/tv/77": {"id": 77, "name": "Archa", "seasons": [{"season_number": 1, "name": "1. řada"}]},
+        "/tv/77/season/1": {"episodes": [{"episode_number": n, "name": "Díl %d" % n} for n in (1, 2)]},
+    })
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    first = api("discover_episode_play", kind="tv", id=77, title="Archa", year=1996, poster="", orig="",
+                season=1, episode=1)
+    api("progress_save", track=first["track"], position=300, total=1200)
+    again = api("play", vid=first["track"], resume=True)                    # jen soubor, bez titulu
+    assert again["choice"] == "tv:77:1:1" and again["position"] == 300
+    following = api("play_next", track=again["track"], choice=again["choice"])["next"]
+    assert following["target"]["params"]["choice"] == "tv:77:1:2"          # další díl patří k seriálu
+    other = _web(99, "Kolja 1996 CZ", 6000)                                  # video, které z Objevuj není
+    assert api("play", vid=other["id"], web_result=other)["choice"] == ""

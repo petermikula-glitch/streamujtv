@@ -289,6 +289,15 @@ TITLE_PREFS = (("language", "Jazyk", LANGUAGE_CHOICES), ("quality", "Kvalita", Q
 TITLE_PREFS_APP = "app"   # hodnota „podle nastavení aplikace“ (vlastní volba titulu se zruší)
 
 
+def _title_choice(choice):
+    """Uložená volba titulu (``movie:603``, ``tv:1399:1:5``), jen když je celá; jinak ``""``."""
+    parts = str(choice or "").split(":")
+    if _title_of(choice) and (parts[0] == "movie" and len(parts) == 2 or
+                              parts[0] == "tv" and len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit()):
+        return str(choice)
+    return ""
+
+
 def _title_of(choice):
     """Titul, ke kterému patří volba verze: „movie:603“ i „tv:1399:1:5“ → „movie:603“ / „tv:1399“
     (u seriálu platí nastavení pro všechny díly); "" když to titul z TMDB není."""
@@ -1397,6 +1406,12 @@ def play(params):
         meta = lib.get_meta(video["meta_key"]) or {}
         point = lib.resume_points([vid]).get(vid)
         choice = str(params.get("choice") or "")
+        if not choice:
+            # Video pouštěné bez titulu (velký panel v Rozkoukaných, Pokračovat ve sledování na domovské
+            # obrazovce televize), které se dřív pustilo z Objevuj: patří dál ke stejnému titulu. Jinak se
+            # další díl hledal jako v katalogu a díly se od seriálu z Objevuj odpojily (dvě karty seriálu
+            # v Rozkoukaných a nabídka dílu, který už byl zhlédnutý).
+            choice = _title_choice(lib.get_kv(ART_PREFIX + vid) or "")
         if choice:
             # verze spuštěná ze stránky titulu: příště bude první a u dílu seriálu nese stav zhlédnutí
             lib.set_kv(CHOICE_PREFIX + choice, vid)
@@ -1420,7 +1435,7 @@ def play(params):
                 "subtitles": [path for path, _lang in own] + files,
                 "subtitle_langs": [lang for _path, lang in own] + ["cs"] * len(files),
                 "position": position, "title": title, "track": vid, "live": False, "hls": False, "tracks": tracks,
-                "episode": video["kind"] == "episode",
+                "episode": video["kind"] == "episode", "choice": choice,
                 "subtitle_search": search}
     url, subtitles = _stream_link(vid, bool(params.get("fresh")))
     return {"url": url, "local": False, "headers": {"User-Agent": provider.USER_AGENT},
@@ -1428,7 +1443,7 @@ def play(params):
             "subtitle_langs": [lang for _path, lang in own] + [_subtitle_lang(key) for key in subtitles],
             "position": position, "title": title,
             "track": vid, "live": False, "hls": False, "tracks": tracks, "subtitle_search": search,
-            "episode": video["kind"] == "episode"}
+            "episode": video["kind"] == "episode", "choice": choice}
 
 
 def _episode_code(video, separator="×"):
