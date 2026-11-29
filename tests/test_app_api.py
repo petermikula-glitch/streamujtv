@@ -3382,10 +3382,12 @@ def test_titles_are_searched_again_when_their_time_comes(api, monkeypatch):
     discover._check_available("movie", [found, missing], state)
     assert len(asked) == first and _record("movie:11")["ts"] == stamp        # doplnilo se jen iVysílání
     assert _record("movie:11")["its"] == int(now[0])
-    now[0] += 8 * DAY                                                        # 16 dní: nalezený (14) i nenalezený (10)
+    now[0] += 8 * DAY                                                        # 16 dní: nalezený (14) se hledá znovu,
+    discover._check_available("movie", [found, missing], state)              # nenalezený starý film (30) ještě ne
+    assert [query for query, _page in asked[first:]] == ["Pelíšky 1999"]
+    now[0] += 15 * DAY                                                       # 31 dní: i nenalezený starý film
     discover._check_available("movie", [found, missing], state)
-    assert [query for query, _page in asked[first:]] == ["Pelíšky 1999", "Kolja 1996", "Kolja"] or \
-        sorted(query for query, _page in asked[first:]) == ["Kolja", "Kolja 1996", "Pelíšky 1999"]
+    assert sorted(query for query, _page in asked[first:]) == ["Kolja", "Kolja 1996", "Pelíšky 1999", "Pelíšky 1999"]
     # stránka titulu doplňuje iVysílání stejně šetrně: nepovedené ověření (miss) tím nezmizí
     discover._remember_availability("movie", 13, 3, "", 1999, {"d": "cz", "q": 1080, "s": 0})
     now[0] += 15 * DAY
@@ -3914,6 +3916,8 @@ def test_found_title_survives_misses_that_come_together(api, monkeypatch):
 
 
 def test_list_of_available_titles_fills_in_the_background(api, monkeypatch):
+    # (lhůta pro starý nenalezený film je tu kratší než v aplikaci: jde o to, co se stane po ní)
+    monkeypatch.setattr(app_api.app_discover, "MISSING_OLD", 10 * 86400)
     # Aplikace si seznamy TMDB prochází předem: výpis je pak hned a nové tituly přibývají samy.
     index, discover = app_api.app_index, app_api.app_discover
     api("settings_set", tmdb_key="k" * 32)
@@ -4212,7 +4216,7 @@ def test_what_was_verified_once_stays_in_the_list(api, monkeypatch):
     listing(), settle(), listing(), settle()
     assert "Pelíšky" not in _titles(listing()["items"])
     found["Pelíšky 1999"] = [_web(32, "Pelisky.1999.CZ.1080p", 7000)]        # a když se zase objeví, vrátí se
-    monkeypatch.setattr(discover.time, "time", lambda: now + 80 * 86400)
+    monkeypatch.setattr(discover.time, "time", lambda: now + 100 * 86400)    # (starý nenalezený film: znovu po 30 dnech)
     listing(), settle(), listing(), settle()
     assert "Pelíšky" in _titles(listing()["items"])
 

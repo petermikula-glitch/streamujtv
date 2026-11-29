@@ -32,7 +32,7 @@ TV_MISSING_TTL = 7 * 24 * 3600   # „v iVysílání není“ platí déle: sezn
 MISSING_TTL = 2 * 24 * 3600      # nenalezený titul se ověří znovu dřív: nové soubory přibývají
 # … a tím dřív, čím je titul novější (rok uvedení → za jak dlouho znovu): novinky přibývají ze dne na den
 MISSING_FRESH = 12 * 3600        # letošní a loňský titul
-MISSING_OLD = 10 * 24 * 3600     # titul starší pěti let
+MISSING_OLD = 30 * 24 * 3600     # titul starší pěti let (nové soubory k němu přibývají zřídka; dřív 10 dní)
 LOCAL_NAMES = 3                  # tolik dalších názvů z TMDB (slovenský, jiný český) se nejvýš zkouší
 QUERIES_MAX = 6                  # tolik dotazů nejvýš na jedno hledání, na které někdo čeká
 PACE_FASTEST = 0.4               # s mezi dotazy ověřování výpisu, na který se někdo dívá
@@ -3280,10 +3280,14 @@ def _person_known(credits, state):
             ready = [item for item in todo if failed.get((kind, item["id"]), 0) <= now]
             unknown = [item for item in ready if "%s:%s" % (kind, item["id"]) not in found]
             stale = [item for item in ready if "%s:%s" % (kind, item["id"]) in found]
-            batch = unknown[:SORT_VERIFY] + stale[:SORT_VERIFY]
+            # K ověření se zařadí celá filmografie najednou (ne jen první dávka): doběhne na pozadí,
+            # i když se výpis mezitím zavře, a příště je hotová. Tituly hlouběji ve výpisu jdou pomaleji.
+            batch = unknown[:VERIFY_QUEUE] + stale[:SORT_VERIFY]
+            with _VERIFY_LOCK:
+                _VERIFY.setdefault("far", set()).update((kind, item["id"]) for item in unknown[SORT_VERIFY:])
             pending = {"%s:%s" % key for key in _verify_later(kind, batch, state)}
             checking.update(key for key in pending if key not in found)
-            checking.update("%s:%s" % (kind, item["id"]) for item in unknown[SORT_VERIFY:])   # přijdou na řadu
+            checking.update("%s:%s" % (kind, item["id"]) for item in unknown[VERIFY_QUEUE:])   # přijdou na řadu
             state["rechecking"] = state.get("rechecking", 0) + len([key for key in pending if key in found])
         elif todo:
             found.update(_check_available(kind, todo, state) or {})
