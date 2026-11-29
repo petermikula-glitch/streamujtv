@@ -132,14 +132,6 @@ def thumb_url(ref):
     return ""
 
 
-def same_video(a, b):
-    """Dva refy ukazují na stejné video (porovnává se hash)."""
-    try:
-        return split_ref(a)[2] == split_ref(b)[2]
-    except PrehrajtoError:
-        return False
-
-
 def mask_secrets(text):
     text = re.sub(r"((?:password|token|access_token|refresh_token)=)[^&;\s]+", r"\1***", str(text or ""))
     return re.sub(r"(Bearer\s+)\S+", r"\1***", text)

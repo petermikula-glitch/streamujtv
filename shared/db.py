@@ -461,7 +461,6 @@ class Library(object):
             self._reparse_unlocked()
             self._cleanup_meta()
 
-    # --- key/value ---------------------------------------------------------
     # --- mezipaměť odpovědí (TMDB, online hledání) -------------------------
     def cache_get(self, key, now=None):
         row = self.conn.execute("SELECT value, expires FROM cache WHERE key=?", (key,)).fetchone()
@@ -491,14 +490,7 @@ class Library(object):
         with self.conn:
             self.conn.execute("DELETE FROM cache WHERE key >= ? AND key < ?", (prefix, prefix + "\uffff"))
 
-    def clear_caches(self):
-        """Vše, co lze znovu načíst ze sítě: odpovědi TMDB, online hledání, ověřená dostupnost,
-        údaje o epizodách a zapamatované přehrávací odkazy. Katalog a historie zůstávají."""
-        with self.conn:
-            self.conn.execute("DELETE FROM cache")
-            self.conn.execute("DELETE FROM settings_kv WHERE k LIKE 'link:%' OR k LIKE 'tmdb:season:%' "
-                              "OR k LIKE 'search:availability:%'")
-
+    # --- key/value ---------------------------------------------------------
     def get_kv(self, k, default=None):
         row = self.conn.execute("SELECT v FROM settings_kv WHERE k=?", (k,)).fetchone()
         return row[0] if row else default
@@ -506,10 +498,6 @@ class Library(object):
     def set_kv(self, k, v):
         self.conn.execute("INSERT OR REPLACE INTO settings_kv(k, v) VALUES (?, ?)", (k, str(v)))
         self.conn.commit()
-
-    def delete_kv(self, k, expected):
-        with self.conn:
-            self.conn.execute("DELETE FROM settings_kv WHERE k=? AND v=?", (k, expected))
 
     # --- videa -------------------------------------------------------------
     def get_video(self, vid):
@@ -701,44 +689,6 @@ class Library(object):
             self._cleanup_meta()
         return self.get_video(vid)["meta_key"]
 
-    def edit_episodes(self, assignments, title, season):
-        """Přesune potvrzené soubory najednou a zachová vazby podle ID videa."""
-        if not assignments or not title.strip() or season < 0 or any(episode <= 0 for _, episode in assignments):
-            raise ValueError("Invalid episode assignment")
-        snapshot = ("raw_title", "kind", "meta_key", "season", "episode", "locked")
-        old_keys = set()
-        with self.conn:
-            self.conn.execute("BEGIN IMMEDIATE")
-            for original, episode in assignments:
-                current = self.find_video(original["id"])
-                if not current or any(current[field] != original[field] for field in snapshot):
-                    raise ValueError("Catalogue item changed")
-                key = self._edit_video(current["id"], "episode", title, 0, season, episode)
-                old_keys.add(current["meta_key"])
-            for old in old_keys - {key}:
-                if self.conn.execute("SELECT 1 FROM videos WHERE meta_key=? LIMIT 1", (old,)).fetchone():
-                    continue
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO collection_items(collection_id, target, added) "
-                    "SELECT collection_id, ?, added FROM collection_items WHERE target=?", (key, old))
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO progress_hidden(target) SELECT ? FROM progress_hidden WHERE target=?",
-                    (key, old))
-            self._cleanup_meta()
-        return key
-
-    def set_hidden(self, vid, hidden=True):
-        self.conn.execute("UPDATE videos SET hidden=? WHERE id=?", (1 if hidden else 0, vid))
-        self.conn.commit()
-
-    def delete_video(self, vid):
-        self.conn.execute("DELETE FROM videos WHERE id=?", (vid,))
-        self.conn.execute("DELETE FROM collection_items WHERE target=?", ("v:" + vid,))
-        self.conn.execute("DELETE FROM history WHERE vid=?", (vid,))
-        self.conn.execute("DELETE FROM watched_marks WHERE vid=?", (vid,))
-        self.conn.commit()
-        self.cleanup_meta()
-
     def remove_missing(self, source, seen_before):
         """Smaže videa daného zdroje, která při poslední synchronizaci nebyla na účtu."""
         rows = self.conn.execute("SELECT id FROM videos WHERE source=? AND last_seen<?",
@@ -821,14 +771,6 @@ class Library(object):
                           (status, int(time.time()), key))
         self.conn.commit()
 
-    def reset_meta(self, key):
-        self.conn.execute(
-            "UPDATE meta SET status='new', source='', csfd_id=0, csfd_url='', tmdb_id=0, rating=0, "
-            "rating_source='', votes=0, genres='[]', countries='[]', directors='[]', cast='[]', "
-            "plot='', poster='', fanart='', runtime=0, orig_title='', title=search_title, "
-            "year=search_year WHERE key=?", (key,))
-        self.conn.commit()
-
     def meta_to_fetch(self, statuses=("new",), retry_after=0):
         q = "SELECT * FROM meta WHERE status IN (%s)" % ",".join("?" for _ in statuses)
         params = list(statuses)
@@ -837,9 +779,6 @@ class Library(object):
             params.append(int(time.time()) - retry_after)
         q += " ORDER BY key"
         return [_row(r) for r in self.conn.execute(q, params).fetchall()]
-
-    def all_meta_keys(self):
-        return [r[0] for r in self.conn.execute("SELECT key FROM meta ORDER BY key").fetchall()]
 
     # --- výpisy ------------------------------------------------------------
     _MOVIE_SELECT = (
@@ -889,14 +828,6 @@ class Library(object):
         if limit:
             q += " LIMIT %d OFFSET %d" % (int(limit), max(0, int(offset)))
         return [_row(r) for r in self.conn.execute(q, params).fetchall()]
-
-    def movie_keys(self, genre=None, year_from=None, year_to=None, min_rating=None, country=None,
-                   order="title"):
-        """Jen klíče filmů ve stejném pořadí jako ``movies()`` – bez načítání metadat."""
-        where, params = self._movie_where(genre, year_from, year_to, min_rating, country)
-        q = ("SELECT m.key FROM meta m JOIN videos v ON v.meta_key = m.key AND v.hidden = 0 WHERE "
-             + where + " GROUP BY m.key " + self._order(order))
-        return [row[0] for row in self.conn.execute(q, params)]
 
     def count_movies(self, genre=None, year_from=None, year_to=None, min_rating=None, country=None):
         """Počet filmů, které by vrátilo ``movies()`` se stejnými filtry."""
@@ -968,82 +899,18 @@ class Library(object):
                 grouped.setdefault(row["meta_key"], []).append(_row(row))
         return grouped
 
-    def movie_filter_versions(self):
-        rows = self.conn.execute(
-            "SELECT * FROM videos WHERE kind='movie' AND hidden=0 ORDER BY raw_title COLLATE NOCASE, id")
-        grouped = {}
-        for row in rows:
-            video = _row(row)
-            grouped.setdefault(video["meta_key"], []).append(video)
-        return grouped
-
-    def movie_filters(self):
-        return [_row(row) for row in self.conn.execute(
-            "SELECT * FROM saved_movie_filters ORDER BY name COLLATE NOCASE, id")]
-
-    def get_movie_filter(self, filter_id):
-        return _row(self.conn.execute("SELECT * FROM saved_movie_filters WHERE id=?", (filter_id,)).fetchone())
-
-    def save_movie_filter(self, name, language, quality, status):
-        with self.conn:
-            inserted = self.conn.execute(
-                "INSERT OR IGNORE INTO saved_movie_filters(name, language, quality, status) VALUES (?, ?, ?, ?)",
-                (name, language, quality, status))
-            return inserted.rowcount > 0
-
-    def delete_movie_filter(self, filter_id):
-        with self.conn:
-            self.conn.execute("DELETE FROM saved_movie_filters WHERE id=?", (filter_id,))
-
     _VISIBLE_EPISODES = (
         "EXISTS (SELECT 1 FROM videos v WHERE v.meta_key=a.meta_key AND v.season=a.season "
         "AND v.episode=a.episode AND v.hidden=0)")
-
-    def unread_episode_counts(self):
-        return dict(self.conn.execute(
-            "SELECT a.meta_key, COUNT(*) FROM episode_additions a LEFT JOIN episode_visits s "
-            "ON s.meta_key=a.meta_key WHERE a.id>COALESCE(s.seen,0) AND " + self._VISIBLE_EPISODES +
-            " GROUP BY a.meta_key"))
-
-    def visit_episodes(self, key):
-        """Vrátí rozsah zobrazené dávky a potvrdí právě tento rozsah."""
-        with self.conn:
-            self.conn.execute("BEGIN IMMEDIATE")
-            previous, seen = self.conn.execute(
-                "SELECT previous, seen FROM episode_visits WHERE meta_key=?", (key,)).fetchone() or (0, 0)
-            newest, count = self.conn.execute(
-                "SELECT MAX(a.id), COUNT(*) FROM episode_additions a "
-                "WHERE a.meta_key=? AND a.id>? AND " + self._VISIBLE_EPISODES, (key, seen)).fetchone()
-            if count:
-                self.conn.execute("INSERT OR REPLACE INTO episode_visits VALUES (?, ?, ?)", (key, seen, newest))
-                return seen, newest, count, True
-            count = self.conn.execute(
-                "SELECT COUNT(*) FROM episode_additions a WHERE a.meta_key=? AND a.id>? AND a.id<=? AND " +
-                self._VISIBLE_EPISODES, (key, previous, seen)).fetchone()[0]
-            return previous, seen, count, False
-
-    def new_episode_positions(self, key, after, through):
-        return {(row[0], row[1]) for row in self.conn.execute(
-            "SELECT season, episode FROM episode_additions WHERE meta_key=? AND id>? AND id<=?",
-            (key, after, through))}
 
     def seasons(self, key):
         return [r[0] for r in self.conn.execute(
             "SELECT DISTINCT season FROM videos WHERE meta_key=? AND hidden=0 ORDER BY season",
             (key,)).fetchall()]
 
-    def recent_videos(self, limit=50):
-        return [_row(r) for r in self.conn.execute(
-            "SELECT * FROM videos WHERE hidden=0 ORDER BY added_at DESC, raw_title LIMIT ?",
-            (limit,)).fetchall()]
-
     def all_videos(self):
         return [_row(r) for r in self.conn.execute(
             "SELECT * FROM videos WHERE hidden=0 ORDER BY raw_title COLLATE NOCASE").fetchall()]
-
-    def hidden_videos(self):
-        return [_row(r) for r in self.conn.execute(
-            "SELECT * FROM videos WHERE hidden=1 ORDER BY raw_title COLLATE NOCASE").fetchall()]
 
     def unmatched(self):
         """Tituly, ke kterým se nepodařilo najít metadata."""
@@ -1101,29 +968,6 @@ class Library(object):
         return [_row(row) for row in self.conn.execute(
             "SELECT * FROM watchlist ORDER BY added DESC, title COLLATE NOCASE")]
 
-    def watchlist_has(self, kind, tmdb_id):
-        return self.conn.execute("SELECT 1 FROM watchlist WHERE kind=? AND tmdb_id=?",
-                                 (kind, tmdb_id)).fetchone() is not None
-
-    def watchlist_add(self, kind, tmdb_id, title, year, poster):
-        with self.conn:
-            self.conn.execute("INSERT OR IGNORE INTO watchlist VALUES (?, ?, ?, ?, ?, ?)",
-                              (kind, tmdb_id, title, year, poster, int(time.time())))
-
-    def watchlist_remove(self, kind, tmdb_id):
-        with self.conn:
-            self.conn.execute("DELETE FROM watchlist WHERE kind=? AND tmdb_id=?", (kind, tmdb_id))
-            self.conn.execute("DELETE FROM watchlist_availability WHERE kind=? AND tmdb_id=?", (kind, tmdb_id))
-
-    def fresh_watchlist(self):
-        return {(row[0], row[1]) for row in self.conn.execute(
-            "SELECT kind, tmdb_id FROM watchlist_availability WHERE ready=1 AND fresh=1")}
-
-    def acknowledge_watchlist(self, kind, tmdb_id):
-        with self.conn:
-            self.conn.execute("UPDATE watchlist_availability SET fresh=0 WHERE kind=? AND tmdb_id=?",
-                              (kind, tmdb_id))
-
     # --- kolekce ------------------------------------------------------------
     def collections(self):
         return [dict(r) for r in self.conn.execute(
@@ -1143,32 +987,14 @@ class Library(object):
         self.conn.commit()
         return cur.lastrowid
 
-    def rename_collection(self, cid, name):
-        self.conn.execute("UPDATE collections SET name=? WHERE id=?", (name.strip(), cid))
-        self.conn.commit()
-
-    def delete_collection(self, cid):
-        self.conn.execute("DELETE FROM collection_items WHERE collection_id=?", (cid,))
-        self.conn.execute("DELETE FROM collections WHERE id=?", (cid,))
-        self.conn.commit()
-
     def add_to_collection(self, cid, target):
         self.conn.execute("INSERT OR IGNORE INTO collection_items(collection_id, target, added) "
                           "VALUES (?, ?, ?)", (cid, target, int(time.time())))
         self.conn.commit()
 
-    def remove_from_collection(self, cid, target):
-        self.conn.execute("DELETE FROM collection_items WHERE collection_id=? AND target=?",
-                          (cid, target))
-        self.conn.commit()
-
     def collection_targets(self, cid):
         return [r[0] for r in self.conn.execute(
             "SELECT target FROM collection_items WHERE collection_id=? ORDER BY added", (cid,)).fetchall()]
-
-    def collections_containing(self, target):
-        return [r[0] for r in self.conn.execute(
-            "SELECT collection_id FROM collection_items WHERE target=?", (target,)).fetchall()]
 
     # --- historie přehrávání -------------------------------------------------
     def record_play(self, vid, position=0.0, total=0.0, started=False, now=None):
@@ -1182,14 +1008,6 @@ class Library(object):
             if not updated.rowcount:
                 self.conn.execute("INSERT INTO history(vid, last_played, position, total, plays) VALUES (?, ?, ?, ?, ?)",
                                   (vid, now, position, total, plays))
-
-    def playback_history(self, vid):
-        row = self.conn.execute("SELECT * FROM history WHERE vid=?", (vid,)).fetchone()
-        mark = self.conn.execute("SELECT marked_at FROM watched_marks WHERE vid=?", (vid,)).fetchone()
-        state = _row(row) or {"last_played": 0, "position": 0, "total": 0, "plays": 0}
-        state["updated"] = max(state["last_played"], mark[0] if mark else 0)
-        state["watched"] = bool(mark or (state["total"] and state["position"] >= state["total"] * IN_PROGRESS_MAX))
-        return state
 
     def resume_points(self, vids=None):
         """{vid: (pozice, délka)} jen pro rozkoukaná videa."""
@@ -1225,15 +1043,6 @@ class Library(object):
                     "UPDATE history SET position=0 WHERE vid=? AND total>0 AND position>=total*?",
                     ((vid, IN_PROGRESS_MAX) for (vid,) in ids))
 
-    def progress_history(self):
-        """Skutečná historie a ruční označení dílů použitelná pro výběr pokračování."""
-        return [_row(row) for row in self.conn.execute(
-            "SELECT v.*, COALESCE(h.position, 0) AS position, COALESCE(h.total, 0) AS total, "
-            "MAX(COALESCE(h.last_played, 0), COALESCE(w.marked_at, 0)) AS last_played "
-            "FROM videos v LEFT JOIN history h ON h.vid=v.id LEFT JOIN watched_marks w ON w.vid=v.id "
-            "WHERE v.hidden=0 AND (h.vid IS NOT NULL OR (v.kind='episode' AND w.vid IS NOT NULL)) "
-            "ORDER BY last_played DESC, v.season DESC, v.episode DESC, h.rowid DESC")]
-
     def set_progress_hidden(self, key, hidden):
         with self.conn:
             if hidden:
@@ -1259,9 +1068,6 @@ class Library(object):
         q += "ORDER BY h.last_played DESC, h.rowid DESC LIMIT ?"
         params.append(limit)
         return [_row(r) for r in self.conn.execute(q, params).fetchall()]
-
-    def has_play_history(self, vid):
-        return self.conn.execute("SELECT 1 FROM history WHERE vid=?", (vid,)).fetchone() is not None
 
     def remove_history(self, vid=None):
         if vid:
@@ -1328,9 +1134,6 @@ class Library(object):
         return [dict(row) for row in self.conn.execute(
             "SELECT * FROM ivys_favorites ORDER BY title COLLATE NOCASE, show_id")]
 
-    def ivys_is_favorite(self, show_id):
-        return bool(self.conn.execute("SELECT 1 FROM ivys_favorites WHERE show_id=?", (show_id,)).fetchone())
-
     def ivys_favorite_add(self, show_id, title, image="", poster="", seen_count=0, now=None):
         with self.conn:
             self.conn.execute(
@@ -1348,20 +1151,9 @@ class Library(object):
             self.conn.execute("UPDATE ivys_favorites SET seen_count=? WHERE show_id=?", (int(count or 0), show_id))
 
     # --- historie hledání ----------------------------------------------------
-    def add_search(self, query, keep=20):
-        self.conn.execute("INSERT OR REPLACE INTO search_history(query, ts) VALUES (?, ?)",
-                          (query, int(time.time())))
-        self.conn.execute("DELETE FROM search_history WHERE query NOT IN "
-                          "(SELECT query FROM search_history ORDER BY ts DESC LIMIT ?)", (keep,))
-        self.conn.commit()
-
     def search_history(self):
         return [r[0] for r in self.conn.execute(
             "SELECT query FROM search_history ORDER BY ts DESC").fetchall()]
-
-    def delete_search(self, query):
-        self.conn.execute("DELETE FROM search_history WHERE query=?", (query,))
-        self.conn.commit()
 
     def clear_search_history(self):
         with self.conn:

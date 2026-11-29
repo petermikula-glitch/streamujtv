@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Logika katalogu: synchronizace s účtem, import odkazů,
-doplnění metadat z ČSFD/TMDB."""
-import hashlib
+"""Logika katalogu: synchronizace s účtem a doplnění metadat z ČSFD/TMDB."""
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -96,38 +94,6 @@ def sync_account(client, lib, include_favorites=False, include_playlists=False, 
     if include_favorites or include_playlists:
         lib.cleanup_meta()
     return stats
-
-
-def parse_link_lines(text):
-    """Řádky se seznamem odkazů → [(id, název nebo '')].
-
-    Podporované tvary řádku (odkaz pozná ``provider.find_video_id``)::
-
-        <odkaz>
-        Matrix (1999) CZ | <odkaz>
-        <odkaz> ; Matrix (1999)
-    """
-    out = []
-    seen = set()
-    for line in (text or "").splitlines():
-        line = line.strip().lstrip("﻿")
-        if not line or line.startswith("#"):
-            continue
-        vid = provider.find_video_id(line)
-        if not vid or vid in seen:
-            continue
-        seen.add(vid)
-        title = line
-        for sep in ("|", ";", "\t"):
-            if sep in title:
-                parts = [p.strip() for p in title.split(sep)]
-                parts = [p for p in parts if p and provider.find_video_id(p) != vid]
-                title = parts[0] if parts else ""
-                break
-        else:
-            title = "" if provider.find_video_id(title) == vid else title
-        out.append((vid, title.strip()))
-    return out
 
 
 def import_links(client, lib, links, progress=None, log=None):
@@ -317,18 +283,3 @@ _SECRET_PATTERNS = [
                 re.I), r"\1***"),
 ]
 
-
-def sanitize(text, secrets=()):
-    """Odstraní z HTML přihlašovací údaje, e-maily, tokeny a skrytá pole formulářů
-    (diagnostické soubory se posílají dál, nesmí obsahovat nic citlivého)."""
-    text = text or ""
-    for secret in secrets:
-        secret = (secret or "").strip()
-        if len(secret) >= 3:
-            text = re.sub(re.escape(secret), "***", text, flags=re.I)
-            for digest in (hashlib.md5(secret.encode("utf-8")).hexdigest(),):
-                text = text.replace(digest, "***")
-                text = text.replace(hashlib.md5(digest.encode("ascii")).hexdigest(), "***")
-    for rx, repl in _SECRET_PATTERNS:
-        text = rx.sub(repl, text)
-    return text

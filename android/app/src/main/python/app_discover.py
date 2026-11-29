@@ -928,12 +928,6 @@ def _verify_loop(state):
             time.sleep(FAR_GAP)   # tituly z hloubi výpisu, na které se zatím nikdo nedívá: bez spěchu
 
 
-def _missing(known, kind, item):
-    """Titul se na Přehraj.to hledal a není tam, a aplikace o něm neví ani z iVysílání."""
-    entry = known.get("%s:%s" % (kind, item["id"]))
-    return bool(entry) and not entry["n"] and not entry["iv"]
-
-
 def _there(known, kind, item):
     """O titulu se ví, že je k mání: na Přehraj.to, nebo v iVysílání."""
     entry = known.get("%s:%s" % (kind, item["id"]))
@@ -1183,32 +1177,6 @@ def _periods():
     values = [(str(value), str(value)) for value in range(year, year - 8, -1)]
     values += [("%ds" % start, "%d–%d" % (start, start + 9)) for start in range((year - 8) // 10 * 10, 1920, -10)]
     return values
-
-
-def _filter_summary(params):
-    """Krátký popis nastavených filtrů pro kartu Filtr."""
-    parts = []
-    if params.get("genre"):
-        name = "žánr"
-        try:   # číselník žánrů je v mezipaměti; když není po ruce, stačí obecné slovo
-            name = next((genre["name"] for genre in _tmdb().genres(_kind(params))
-                         if isinstance(genre, dict) and str(genre.get("id")) == str(params["genre"])), name)
-        except (TmdbError, api.ApiError):
-            pass
-        parts.append(name)
-    if params.get("year"):
-        parts.append(dict(_periods()).get(str(params["year"]), str(params["year"])))
-    if params.get("rating"):
-        parts.append("%s %%+" % params["rating"])
-    if params.get("origin"):
-        parts.append("ČR a SR" if params["origin"] == CZECHOSLOVAK else str(params["origin"]))
-    if params.get("sort") and params["sort"] != _default_sort(params):
-        parts.append(dict(SORTS).get(params["sort"], "").lower())
-    if params.get("dub"):
-        parts.append("s dabingem")
-    if params.get("avail") == "all":
-        parts.append("i nedostupné")
-    return " · ".join(part for part in parts if part)
 
 
 def discover_filters(params):
@@ -3116,11 +3084,6 @@ def _series_done(lib, tmdb_id):
     """Dokoukaný poslední díl poslední řady: seriál z Rozkoukaných zmizí."""
     recent = [item for item in _recent_series(lib) if str(item) != str(tmdb_id)]
     lib.set_kv(RECENT_SERIES, json.dumps(recent))
-
-
-def next_up_cards(lib, state, limit=10):
-    """Karty „Další díly“ (viz ``next_up_entries``)."""
-    return [entry["card"] for entry in next_up_entries(lib, state, limit)]
 
 
 def next_up_hide(params):

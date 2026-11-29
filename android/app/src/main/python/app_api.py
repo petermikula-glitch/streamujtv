@@ -682,13 +682,6 @@ def _video_menu(state, params, point=None):
 # Hlavní obrazovka
 # ---------------------------------------------------------------------------
 
-def _in_progress(lib, state, limit=HOME_ROW):
-    """Rozkoukaná videa z Přehraj.to."""
-    videos = lib.history_videos(in_progress=True, limit=limit, include_search=True)
-    metas = lib.get_metas(video["meta_key"] for video in videos)
-    return [_video_card(video, metas.get(video["meta_key"]), state) for video in videos]
-
-
 def _ivys_label(row):
     """Název rozkoukaného videa z iVysílání: „pořad · díl“, u filmu jen název."""
     if row["show_title"] and row["title"] and row["show_title"] != row["title"]:
