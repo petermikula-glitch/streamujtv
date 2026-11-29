@@ -941,16 +941,19 @@ def _progress_rows(lib, state):
     je dokoukaný, rovnou ten další – karta tak vždy pustí správný díl od místa, kde se skončilo. Seriály
     z Objevuj, u kterých se pokračuje dalším dílem, jsou v řadě Další díly (vede na jejich stránku)."""
     rows = []
-    videos = lib.history_videos(in_progress=True, limit=3 * HOME_ROW, include_search=True)
+    aliases = app_discover.series_aliases(lib)   # díl seriálu z Objevuj puštěný jinudy patří k jeho kartě
+    left = app_discover.moved_on(lib, state, aliases)   # díly, které seriál už opustil (pokračuje jiným)
+    videos = [video for video in lib.history_videos(in_progress=True, limit=3 * HOME_ROW, include_search=True)
+              if video["id"] not in left]
     metas = lib.get_metas(video["meta_key"] for video in videos)
     television = lib.ivys_progress(3 * HOME_ROW)
     following = app_discover.next_up_entries(lib, state)
-    aliases = app_discover.series_aliases(lib)   # díl seriálu z Objevuj puštěný jinudy patří k jeho kartě
+    series = {video["id"] for video in videos if app_discover.is_episode(lib, video)}
     for name, episodes in (("Filmy", False), ("Seriály", True)):
         found = [(video["last_played"] or 0,
                   app_discover.series_key(lib, video, aliases) if episodes else video["id"],
                   _resume_now(_video_card(video, metas.get(video["meta_key"]), state)))
-                 for video in videos if (video["kind"] == "episode") == episodes]
+                 for video in videos if (video["id"] in series) == episodes]
         found += [(row["last_played"] or 0, "ivys:%s" % (row["show_id"] if episodes else row["idec"]),
                    _ivys_progress_card(row)) for row in television
                   if _ivys_is_film(lib, row["show_id"], row["title"], row["show_title"]) != episodes]

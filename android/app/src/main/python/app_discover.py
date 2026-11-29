@@ -2174,9 +2174,19 @@ def _series_rows(params, state, last=None):
     watched = [index for index, entry in enumerate(order) if entry[1] and entry[1] in state["watched"]]
     recent = max((index for index, entry in enumerate(order) if entry[3]),
                  key=lambda index: (order[index][3]["played"], index), default=None)   # při shodě pozdější díl
-    if recent is not None and order[recent][3]["resume"]:
+    if recent is not None and not (order[recent][3]["resume"] or order[recent][3]["watched"]):
+        # Naposledy puštěný díl se sotva rozběhl. Když je to starší díl než ten, u kterého se opravdu
+        # skončilo (omylem puštěný, jen nakouknutí), rozhoduje ten druhý; novější díl (po „Další díl“) platí.
+        settled = max((index for index, entry in enumerate(order)
+                       if entry[3] and (entry[3]["resume"] or entry[3]["watched"])),
+                      key=lambda index: (order[index][3]["played"], index), default=None)
+        if settled is not None and recent < settled:
+            recent = settled
+    if recent is not None and not order[recent][3]["watched"]:
+        # rozkoukaný, nebo sotva puštěný díl (pár sekund po „Další díl“): pokračuje se jím – ne starším
+        # rozkoukaným dílem, který uživatel dávno opustil
         unfinished = [recent]
-    elif recent is not None and order[recent][3]["watched"]:
+    elif recent is not None:
         later = [index for index in range(recent + 1, len(order)) if index not in watched]
         unfinished, watched = [], [later[0] - 1] if later else watched
     if unfinished:
@@ -2670,6 +2680,58 @@ def _episode_of(lib, video):
     return None
 
 
+def is_episode(lib, video):
+    """Je video díl seriálu? Podle názvu souboru, nebo podle toho, že se pustilo jako díl seriálu z Objevuj
+    (ručně vybraná verze může mít název, ze kterého se díl nepozná)."""
+    if video.get("kind") == "episode":
+        return True
+    parts = (lib.get_kv(api.ART_PREFIX + video["id"]) or "").split(":")
+    return len(parts) == 4 and parts[0] == "tv" and parts[2].isdigit() and parts[3].isdigit()
+
+
+def _settled(video, state):
+    """Díl, u kterého se opravdu sledovalo: je rozkoukaný nebo zhlédnutý (ne jen na pár sekund puštěný)."""
+    return video["id"] in state["watched"] or bool(state["resume"].get(video["id"]))
+
+
+def _place(lib, video):
+    return _episode_of(lib, video) or (0, 0)
+
+
+def current_episodes(lib, state, aliases=None, limit=400):
+    """Díl, kterým každý seriál pokračuje: ``{klíč seriálu: video}`` (klíč viz ``series_key``).
+
+    Je to naposledy puštěný díl. Jen když se sotva rozběhl a je starší než díl, u kterého se opravdu
+    skončilo (omylem puštěný, jen nakouknutí), platí ten druhý."""
+    aliases = series_aliases(lib) if aliases is None else aliases
+    played = {}
+    for video in lib.history_videos(limit=limit, include_search=True):   # od naposledy přehraného
+        if is_episode(lib, video):
+            played.setdefault(series_key(lib, video, aliases), []).append(video)
+    current = {}
+    for key, videos in played.items():
+        chosen = videos[0]
+        if not _settled(chosen, state):
+            settled = next((video for video in videos if _settled(video, state)), None)
+            if settled and _place(lib, chosen) < _place(lib, settled):
+                chosen = settled
+        current[key] = chosen
+    return current
+
+
+def moved_on(lib, state, aliases=None, limit=400):
+    """Díly, které uživatel opustil: seriál už pokračuje jiným dílem (``current_episodes``). Takový díl
+    se nenabízí k pokračování (velký panel, Rozkoukané, Pokračovat ve sledování na domovské obrazovce).
+    Jinak se po přeskočení na další díl nabízel díl dávno viděný – zůstal totiž rozkoukaný."""
+    aliases = series_aliases(lib) if aliases is None else aliases
+    current = current_episodes(lib, state, aliases, limit)
+    left = set()
+    for video in lib.history_videos(limit=limit, include_search=True):
+        if is_episode(lib, video) and current[series_key(lib, video, aliases)]["id"] != video["id"]:
+            left.add(video["id"])
+    return left
+
+
 def series_history(lib, key, state, aliases=None, limit=400):
     """Přehrané díly seriálu ``key`` („tv:<id>“), ať se pustily odkudkoli:
     ``{(řada, díl): {"vid", "played", "watched", "resume"}}``. U dílu přehraného ve víc verzích
@@ -2677,7 +2739,7 @@ def series_history(lib, key, state, aliases=None, limit=400):
     aliases = series_aliases(lib) if aliases is None else aliases
     found = {}
     for video in lib.history_videos(limit=limit, include_search=True):
-        if video["kind"] != "episode" or series_key(lib, video, aliases) != key:
+        if not is_episode(lib, video) or series_key(lib, video, aliases) != key:
             continue
         place = _episode_of(lib, video)
         if not place:
@@ -2724,10 +2786,7 @@ def next_up_entries(lib, state, limit=10):
                             "page": False})
     # Seriál z Objevuj: jedna karta s jeho plakátem, dokud se nedokouká poslední díl poslední řady.
     # Klepnutí pokračuje rozkoukaným dílem, jinak pustí další v pořadí (``discover_series_play``).
-    latest = {}
-    for video in lib.history_videos(limit=100, include_search=True):
-        if video["kind"] == "episode":
-            latest.setdefault(series_key(lib, video, aliases), video)   # naposledy přehraný díl každého seriálu
+    latest = current_episodes(lib, state, aliases)   # díl, kterým každý seriál pokračuje
     for tmdb_id in _recent_series(lib):
         info = _title_info(lib, "tv", tmdb_id)
         if not info:
@@ -2739,7 +2798,8 @@ def next_up_entries(lib, state, limit=10):
         last = latest.get(key)
         episode = _episode_of(lib, last) if last else None
         place = "%d×%02d" % episode if episode else ""
-        if last and state["resume"].get(last["id"]) and last["id"] not in state["watched"]:
+        if last and last["id"] not in state["watched"]:
+            # rozkoukaný i sotva puštěný díl: karta pustí právě ten (viz ``_series_rows``)
             card["subtitle"] = "Pokračovat · %s" % place if place else "Pokračovat ve sledování"
         else:
             card["subtitle"] = "Další díl po %s" % place if place else "Pokračovat ve sledování"

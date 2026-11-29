@@ -4666,3 +4666,72 @@ def test_windows_never_asks_for_a_protected_stream(api, monkeypatch):
     assert asked == [False]
     with pytest.raises(app_api.ApiError, match="nečekaně"):                 # nečekaný tvar odpovědi není pád
         app_api._ivys_call(lambda: {}["chybi"])
+
+
+def test_series_goes_on_with_the_last_played_episode_not_with_one_left_behind(api, monkeypatch):
+    # Díly přeskočené tlačítkem „Další díl“ zůstávaly rozkoukané (starší verze je neoznačila jako zhlédnuté).
+    # Seriál pokračuje dílem, který se hrál naposledy – opuštěné díly se nenabízejí nikde.
+    now = {"t": 1_800_000_000}
+    monkeypatch.setattr(app_api.time, "time", lambda: now["t"])
+    files = {n: _web(40 + n, "Archa S01E0%d CZ" % n, 1200) for n in range(1, 7)}
+    show = _series(api, monkeypatch, (1, 2, 3, 4, 5, 6), files={"Archa S01E0%d" % n: [files[n]] for n in files})
+
+    def watch(number, position, ended=False):
+        now["t"] += 600
+        stream = api("discover_episode_play", season=1, episode=number, **show)
+        api("progress_save", track=stream["track"], position=0, total=1200, started=True)
+        api("progress_save", track=stream["track"], position=position, total=1200, ended=ended)
+        return stream
+
+    for number in (1, 2, 3):
+        watch(number, 300)                                                   # přeskočené, zůstaly rozkoukané
+    watch(4, 1200, ended=True)
+    fifth = watch(5, 5)                                                      # po „Další díl“ hned konec
+
+    def card():
+        return _section(api, "progress")["Seriály"]
+
+    assert [(item["title"], item["subtitle"]) for item in card()] == [("Archa", "Pokračovat · 1×05")]
+    stream = api(card()[0]["target"]["call"], **card()[0]["target"]["params"])
+    assert (stream["track"], stream["choice"]) == (fifth["track"], "tv:77:1:5")   # ne opuštěný díl 1×03
+    page = api("discover_title", **show)
+    assert (page["actions"][0]["title"], page["actions"][0]["subtitle"]) == ("Pokračovat", "1×05 · Díl 5")
+    home = {section["id"]: section for section in api("home")["sections"]}["progress"]
+    assert "hero" not in home                                                # velký panel nenabízí 1×03
+    assert api("watch_next") == {"items": []}                                # ani domovská obrazovka televize
+
+    again = watch(5, 400)                                                    # díl 1×05 opravdu rozkoukaný
+    assert card()[0]["subtitle"] == "Pokračovat · 1×05"
+    hero = {section["id"]: section for section in api("home")["sections"]}["progress"]["hero"]
+    assert hero["target"]["params"]["vid"] == again["track"]
+    assert [item["id"] for item in api("watch_next")["items"]] == [again["track"]]
+
+    watch(2, 5)                                                              # omylem puštěný starší díl
+    assert card()[0]["subtitle"] == "Pokračovat · 1×05"                     # nic nemění
+    stream = api(card()[0]["target"]["call"], **card()[0]["target"]["params"])
+    assert (stream["track"], stream["position"]) == (again["track"], 400)
+
+    watch(5, 1200, ended=True)
+    watch(6, 1200, ended=True)                                               # poslední díl: seriál je dokoukaný
+    answer = api.raw(card()[0]["target"]["call"], **card()[0]["target"]["params"])
+    assert answer["ok"] is False and "dokoukaný" in answer["error"]
+    rows = _section(api, "progress")
+    assert "Seriály" not in rows                                             # žádná karta opuštěného dílu
+    assert "hero" not in {section["id"]: section for section in api("home")["sections"]}["progress"]
+
+
+def test_hand_picked_version_with_an_odd_name_still_counts_as_the_episode(api, monkeypatch):
+    # Verze vybraná ručně může mít název, ze kterého se díl nepozná: k seriálu patří podle toho, že se
+    # pustila jako jeho díl – karta seriálu o ní ví a díl nemá vlastní kartu mezi filmy.
+    first = _web(51, "Archa S01E01 CZ", 1200)
+    odd = _web(52, "Archa druhy dil cely", 1200)
+    show = _series(api, monkeypatch, (1, 2, 3), files={"Archa S01E01": [first]})
+    played = api("discover_episode_play", season=1, episode=1, **show)
+    api("progress_save", track=played["track"], position=1200, total=1200, ended=True)
+    stream = api("play", vid=odd["id"], web_result=odd, choice="tv:77:1:2")
+    api("progress_save", track=stream["track"], position=400, total=1200)
+    rows = _section(api, "progress")
+    assert "Filmy" not in rows
+    assert [(item["title"], item["subtitle"]) for item in rows["Seriály"]] == [("Archa", "Pokračovat · 1×02")]
+    again = api(rows["Seriály"][0]["target"]["call"], **rows["Seriály"][0]["target"]["params"])
+    assert (again["track"], again["position"]) == (odd["id"], 400)

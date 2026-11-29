@@ -314,7 +314,12 @@ def _art(lib, video, meta):
 def hero(lib, state, section):
     """Velký panel v čele sekce: naposledy rozkoukané video, nebo nic."""
     rows = lib.ivys_progress(1)
-    videos = lib.history_videos(in_progress=True, limit=1, include_search=True) if section != "ivysilani" else []
+    videos = []
+    if section != "ivysilani":
+        # díl, který seriál už opustil (pokračuje jiným dílem), se k pokračování nenabízí
+        left = app_discover.moved_on(lib, state)
+        videos = [video for video in lib.history_videos(in_progress=True, limit=20, include_search=True)
+                  if video["id"] not in left][:1]
     # Rozkoukané: naposledy přehrané nedokoukané video, ať je z Přehraj.to, nebo z iVysílání
     if rows and (section == "ivysilani" or not videos
                  or (rows[0]["last_played"] or 0) > (videos[0].get("last_played") or 0)):
@@ -346,7 +351,10 @@ def watch_next(params):
     items = []
     with api._library() as lib:
         resume = lib.resume_points()
-        videos = lib.history_videos(in_progress=True, limit=6, include_search=True)
+        # opuštěné díly seriálů se nenabízejí (viz ``app_discover.moved_on``)
+        left = app_discover.moved_on(lib, {"resume": resume, "watched": lib.watched()})
+        videos = [video for video in lib.history_videos(in_progress=True, limit=20, include_search=True)
+                  if video["id"] not in left][:6]
         metas = lib.get_metas(video["meta_key"] for video in videos)
         for video in videos:
             point = resume.get(video["id"])
