@@ -852,6 +852,7 @@ async function startPlayer(stream, position, title, tried) {
     starting = false;
   }
   if (!started.ok) { info("Přehrávač", started.error); return; }
+  if (stream.notice) toast(stream.notice);   // např. díl je jen v nižší kvalitě, než je nastavená
   // jedna obrazovka přehrávání: stará (předchozí díl, jiná verze) se nahradí
   for (const old of stack.filter((screen) => screen.kind === "playing")) { old.replaced = true; drop(old); }
   // ``tried``: verze téhož titulu, které se už nepodařilo přehrát (ať se nezkoušejí dokola)

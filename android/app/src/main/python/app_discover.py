@@ -1664,9 +1664,25 @@ def _arrange(versions, state):
     shown = [version for version in versions if version["saved"] or api._meets_minimum(version["video"], prefs)]
     state["below_minimum"] = len(versions) - len(shown)
     # stažená verze má přednost (hraje z disku, bez čekání a bez internetu), pak naposledy zvolená
-    shown.sort(key=lambda version: (version["short"], not version["saved"], not version["chosen"]) +
-               api._version_rank(version["video"], prefs, bad))
+    order = lambda version: (version["short"], not version["saved"], not version["chosen"]) + \
+        api._version_rank(version["video"], prefs, bad)   # noqa: E731
+    shown.sort(key=order)
+    # co vypadlo kvůli nejnižší kvalitě (od nejlepší): díl seriálu se v nouzi pustí i tak (``_episode_versions``)
+    state["lower"] = sorted((dict(version, low=True) for version in versions
+                             if not any(version is kept for kept in shown)), key=order)
     return shown
+
+
+LOWER_NOTICE = "Tento díl je na Přehraj.to jen v nižší kvalitě, než máte nastavenou – pouštím nejlepší, která je."
+
+
+def _episode_versions(names, position, state, choice="", pages=2):
+    """Verze dílu seriálu, které se dají pustit (bez ukázek): podle předvoleb, a když nejnižší kvalitě
+    nevyhoví žádná, tak ty v nižší kvalitě (mají ``low``). Starší seriály bývají jen v horší kvalitě –
+    dřív u nich aplikace hlásila, že díl na Přehraj.to není, a nedal se pustit ani stáhnout."""
+    versions = [version for version in _find_versions(names, 0, position, state, pages=pages, choice=choice)
+                if not version["short"]]
+    return versions or [version for version in state.get("lower") or [] if not version["short"]]
 
 
 VERIFY_VERSIONS = 3   # u tolika verzí nejvýš se stránka titulu podívá, co Přehraj.to opravdu nabízí
@@ -1731,8 +1747,9 @@ def _version_card(version, state, choice=""):
     video, result = version["video"], version["result"]
     quality = _version_quality(version, state)
     title = _version_label(version, state)
-    notes = [note for flag, note in (("chosen", "naposledy zvolená"), ("short", "ukázka nebo část"),
-                                     ("cam", "kino kopie"), ("bad", "nešlo přehrát")) if version[flag]]
+    notes = [note for flag, note in (("low", "nižší kvalita, než máte nastavenou"), ("chosen", "naposledy zvolená"),
+                                     ("short", "ukázka nebo část"), ("cam", "kino kopie"),
+                                     ("bad", "nešlo přehrát")) if version.get(flag)]
     subtitle = " · ".join(part for part in notes + [video.get("size"), _duration_text(video.get("duration")),
                                                     video["raw_title"]] if part)
     params = {"vid": video["id"], "web_result": result}
@@ -2090,8 +2107,20 @@ def _title_page(params, kind):
 SEASON_ROWS = 6   # tolik řad ukáže stránka seriálu rovnou s díly; další jsou za kartou řady
 
 
-def _episode_card(params, season, number, episode, state, vid):
-    """Karta dílu: po výběru se rovnou přehraje nejlepší verze; ostatní verze jsou v nabídce karty."""
+def _saved_episodes(lib, state, tmdb_id):
+    """Díly seriálu, které jsou stažené nebo se stahují: ``{"tv:<id>:<řada>:<díl>": záznam o stažení}``."""
+    prefix = "tv:%s:" % tmdb_id
+    found = {}
+    for vid, entry in (state.get("downloads") or {}).items():
+        choice = lib.get_kv(api.ART_PREFIX + vid) or ""
+        if choice.startswith(prefix):
+            found[choice] = entry
+    return found
+
+
+def _episode_card(params, season, number, episode, state, vid, saved=None):
+    """Karta dílu: po výběru se rovnou přehraje nejlepší verze. V nabídce karty (podržení OK) je výběr
+    verze – i v jiné kvalitě – a stažení dílu na disk; ``saved`` jsou stažené díly (``_saved_episodes``)."""
     label = "%d×%02d" % (season, int(number))
     name = "%s · %s" % (label, episode["title"]) if episode.get("title") else label
     chosen = dict(params, season=season, episode=int(number))
@@ -2100,11 +2129,33 @@ def _episode_card(params, season, number, episode, state, vid):
     if point and point[0] > 0:
         menu.append({"title": "Přehrát od začátku",
                      "target": api._target("play", "discover_episode_play", dict(chosen, restart=True))})
-    menu.append({"title": "Vybrat verzi", "target": api._target(
+    menu.append({"title": "Vybrat verzi a kvalitu", "target": api._target(
         "list", "discover_episode", chosen, "%s %s" % (params.get("title") or "", label))})
+    entry = (saved or {}).get("tv:%s:%s:%s" % (params.get("id") or 0, season, int(number)))
+    badge = ""
+    if entry and entry.get("state") == "done":
+        badge = "Staženo" if os.path.exists(entry.get("path") or "") else ""
+        menu.append({"title": "Smazat stažený díl",
+                     "target": api._target("command", "download_remove", {"vid": entry.get("vid")})})
+    elif entry and entry.get("state") in ("queued", "downloading"):
+        badge = "Stahuje se"
+        menu.append({"title": "Zrušit stahování",
+                     "target": api._target("command", "download_remove", {"vid": entry.get("vid")})})
+    elif params.get("id"):
+        menu.append({"title": "Stáhnout díl na disk",
+                     "target": api._target("command", "discover_download_episode", chosen)})
     return api._card(name, api._target("play", "discover_episode_play", chosen), (episode.get("plot") or "")[:120],
                      episode.get("still") or "", api._percent(point), wide=True,
-                     watched=bool(vid) and vid in state["watched"], icon="series", menu=menu)
+                     watched=bool(vid) and vid in state["watched"], icon="series", menu=menu, badges=[badge] if badge else None)
+
+
+def _season_download_card(params, season, count):
+    """Karta na konci řady: stáhne ji celou (před zařazením se zeptá a řekne, kolik dílů to je)."""
+    target = api._target("command", "discover_download_season", dict(params, season=season))
+    target["confirm"] = api.app_extras.space_question(
+        "Stáhnout celou řadu?", min(count, SEASON_DOWNLOAD_MAX),
+        note="Díly se nejdřív vyhledají na Přehraj.to; kolik místa zaberou, se ukáže potom.")
+    return api._card("Stáhnout celou řadu", target, "Vyhledá a zařadí všechny díly", icon="download")
 
 
 def _played_episodes(lib, tmdb_id, season, numbers):
@@ -2148,15 +2199,18 @@ def _series_rows(params, state, last=None):
         numbers = sorted(episodes, key=int)
         with api._library() as lib:
             played = _played_episodes(lib, tmdb_id, season["number"], numbers)
+            saved = _saved_episodes(lib, state, tmdb_id)
         cards = []
         for number in numbers:
             # díl přehraný odkudkoli (i z hledání nebo katalogu) nese svůj stav zhlédnutí
             seen = history.get((season["number"], int(number))) if str(number).isdigit() else None
             vid = seen["vid"] if seen else played.get(number)
-            card = _episode_card(params, season["number"], number, episodes[number], state, vid)
+            card = _episode_card(params, season["number"], number, episodes[number], state, vid, saved)
             order.append((card, vid, (len(rows), len(cards)), seen))
             cards.append(card)
-        rows.append({"title": "%s (%d dílů)" % (season["title"], len(cards)), "items": cards})
+        # na konci řady: stáhnout ji celou (jednotlivý díl se stahuje z nabídky své karty)
+        rows.append({"title": "%s (%d dílů)" % (season["title"], len(cards)),
+                     "items": cards + [_season_download_card(params, season["number"], len(cards))]})
     rest = [api._card(season["title"], api._target(
         "list", "discover_season", dict(params, season=season["number"]), "%s – %s" % (title, season["title"])),
         "%d dílů" % season["episodes"] if season["episodes"] else "",
@@ -2224,11 +2278,10 @@ def discover_episode_play(params):
         stream = api.play(request)
         stream["choice"] = choice
         return stream
-    versions = [version for version in _find_versions(_names(params, "tv"), 0, (season, episode), state, choice=choice)
-                if not version["short"]]
+    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice)
     if not versions:
-        raise api.ApiError("Na Přehraj.to jsem tento díl nenašel.\n\nPodržte OK na dílu a zvolte „Vybrat verzi“, "
-                           "nebo ho zkuste najít hledáním.")
+        raise api.ApiError("Na Přehraj.to jsem tento díl nenašel.\n\nPodržte OK na dílu a zvolte „Vybrat verzi "
+                           "a kvalitu“, nebo ho zkuste najít hledáním.")
     versions.sort(key=lambda version: version["bad"])   # verze, která nešla přehrát, až po ostatních
     best = versions[0]
     request = {"vid": best["video"]["id"], "web_result": best["result"]}
@@ -2239,6 +2292,8 @@ def discover_episode_play(params):
             request[key] = params[key]
     stream = api.play(request)
     stream["choice"] = choice   # přehrávač podle něj po dokoukání nabídne další díl
+    if best.get("low"):
+        stream["notice"] = LOWER_NOTICE   # přehrávač to řekne: lepší verze na Přehraj.to není
     return stream
 
 
@@ -2380,6 +2435,9 @@ def _next_version(choice, tried, marked=False):
     found = [version for version in _find_versions(
         _names(title, kind), 0 if kind == "tv" else int(title["year"] or 0), position, state,
         runtime=0 if kind == "tv" else int(info.get("runtime") or 0), choice=choice) if not version["short"]]
+    if kind == "tv" and not found:
+        # díl jen v nižší kvalitě, než je nastavená: i jinou verzi lze vzít jen z nich (``_episode_versions``)
+        found = [version for version in state.get("lower") or [] if not version["short"]]
     if marked and kind == "movie" and "minimum" not in (state.get("own") or {}):
         # (film s vlastní nejnižší kvalitou se do seznamu dostupných nezapisuje – viz stránka titulu)
         _remember_availability("movie", tmdb_id, len(found), year=int(title["year"] or 0),
@@ -2406,14 +2464,11 @@ def discover_season(params):
     with api._library() as lib:
         state = api._title_state(lib, api._state(lib), "tv:%s" % tmdb_id)
         played = _played_episodes(lib, tmdb_id, season, episodes)
-    cards = [_episode_card(params, season, number, episodes[number], state, played.get(number))
+        saved = _saved_episodes(lib, state, tmdb_id)
+    cards = [_episode_card(params, season, number, episodes[number], state, played.get(number), saved)
              for number in sorted(episodes, key=int)]
     if cards:
-        target = api._target("command", "discover_download_season", params)
-        target["confirm"] = api.app_extras.space_question(
-            "Stáhnout celou řadu?", min(len(cards), SEASON_DOWNLOAD_MAX),
-            note="Díly se nejdřív vyhledají na Přehraj.to; kolik místa zaberou, se ukáže potom.")
-        cards.append(api._card("Stáhnout celou řadu", target, "Vyhledá a zařadí všechny díly", icon="download"))
+        cards.append(_season_download_card(params, season, len(cards)))
     return {"items": cards, "next": None, "empty": "TMDB u této řady neuvádí žádné díly."}
 
 
@@ -2430,11 +2485,10 @@ def discover_download_season(params):
             api._STATE["progress"] = "Hledám díly: %d/%d" % (index, len(numbers))
             choice = "tv:%s:%s:%s" % (tmdb_id, season, number)
             try:
-                versions = _find_versions(_names(params), 0, (season, int(number)), state, pages=1, choice=choice)
+                good = _episode_versions(_names(params), (season, int(number)), state, choice, pages=1)
             except api.ApiError:
                 missing += 1
                 continue
-            good = [version for version in versions if not version["short"]]
             if not good:
                 missing += 1
                 continue
@@ -2452,6 +2506,28 @@ def discover_download_season(params):
         return {"message": "Zařazeno ke stažení: %d dílů.%s" % (added, note), "start": bool(added)}
 
     return api._exclusive(work)
+
+
+def discover_download_episode(params):
+    """Stáhne jeden díl seriálu z Objevuj: nejlepší verzi podle předvoleb (tu, kterou by pustilo Přehrát)."""
+    season, episode = int(params.get("season") or 0), int(params.get("episode") or 0)
+    tmdb_id = int(params.get("id") or 0)
+    if not tmdb_id or not season or not episode:
+        raise api.ApiError("Chybí díl.")
+    with api._library() as lib:
+        state = api._title_state(lib, api._state(lib), "tv:%s" % tmdb_id)
+        _remember_title(lib, "tv", params)
+    choice = "tv:%s:%s:%s" % (tmdb_id, season, episode)
+    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice)
+    if not versions:
+        raise api.ApiError("Na Přehraj.to jsem tento díl nenašel.")
+    best = sorted(versions, key=lambda version: version["bad"])[0]
+    api.download_add({"vid": best["video"]["id"], "web_result": best["result"], "choice": choice})
+    label = "%d×%02d" % (season, episode)
+    note = " Je jen v nižší kvalitě, než máte nastavenou." if best.get("low") else ""
+    size = best["result"].get("size") or ""
+    return {"message": "", "toast": "Zařazeno ke stažení: %s%s.%s" % (label, " (%s)" % size if size else "", note),
+            "start": True}
 
 
 def _remember_title(lib, kind, params):
@@ -2496,6 +2572,8 @@ def discover_episode(params):
             _remember_title(lib, "tv", params)
     choice = "tv:%s:%s:%s" % (tmdb_id, season, episode) if tmdb_id else ""
     versions = _find_versions(_names(params, "tv"), 0, (season, episode), state, choice=choice)
+    # i verze v nižší kvalitě, než je nastavená (až za ostatními, s poznámkou): starší seriály jinou nemají
+    versions = versions + list(state.get("lower") or [])
     cards = [_version_card(version, state, choice) for version in versions]
     query = search_results.format_query(params.get("title") or "", 0, (season, episode))
     if not cards:
@@ -2586,8 +2664,7 @@ def _tmdb_next_episode(lib, choice, state, early=False, last=0):
         if "1" not in episodes:
             return None
     new_choice = "tv:%s:%d:%d" % (tmdb_id, following[0], following[1])
-    versions = [version for version in _find_versions([info["title"], info.get("orig") or ""], 0, following, state,
-                                                      choice=new_choice) if not version["short"]]
+    versions = _episode_versions([info["title"], info.get("orig") or ""], following, state, new_choice)
     if not versions:
         return None
     card = _version_card(versions[0], state, new_choice)
@@ -3219,7 +3296,7 @@ def discover_person(params):
 ACTIONS = {
     "favorites": favorites, "favorite_toggle": favorite_toggle,
     "discover": discover, "discover_years": discover_years, "discover_genres": discover_genres,
-    "discover_sorts": discover_sorts, "discover_title": discover_title,
+    "discover_sorts": discover_sorts, "discover_download_episode": discover_download_episode, "discover_title": discover_title,
     "discover_season": discover_season, "discover_episode": discover_episode, "discover_check": discover_check,
     "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,

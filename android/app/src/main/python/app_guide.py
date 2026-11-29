@@ -75,7 +75,10 @@ Pod tlačítky je řada „Verze na Přehraj.to“: každá karta je jeden soubo
 a délkou. Kterou pustíte, tu si aplikace u titulu zapamatuje.
 
 Dál jsou řady s filmovou sérií, podobnými tituly a herci. U seriálu jsou tu řady a díly; první karta \
-vede na rozkoukaný nebo první nezhlédnutý díl.
+vede na rozkoukaný nebo první nezhlédnutý díl. Díl se klepnutím rovnou pustí; podržení OK na dílu \
+nabídne „Vybrat verzi a kvalitu“ (všechny soubory dílu, i v nižší kvalitě) a „Stáhnout díl na disk“. \
+Na konci každé řady je karta „Stáhnout celou řadu“. Když je díl na Přehraj.to jen v nižší kvalitě, \
+než máte nastavenou, pustí se i tak a přehrávač to oznámí.
 
 Když se zvolená verze nepodaří přehrát, přehrávač sám zkusí další nejlepší."""),
 
@@ -149,7 +152,8 @@ Rozkoukané se ukazuje i na domovské obrazovce televize v řadě „Pokračovat
 
     ("Stahování na disk", "Hraje i bez internetu", "download", """\
 Na stránce titulu je tlačítko „Stáhnout na disk“; u karty je totéž v nabídce (podržení OK). \
-U seriálu jde stáhnout celá řada najednou.
+U seriálu jde stáhnout jednotlivý díl (podržení OK na dílu → „Stáhnout díl na disk“) i celá řada \
+najednou (karta „Stáhnout celou řadu“ na konci řady).
 
 Sekce Stažené v postranní nabídce ukazuje, co se právě stahuje, a stažené filmy a díly seriálů. \
 Pod nimi jsou karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“.

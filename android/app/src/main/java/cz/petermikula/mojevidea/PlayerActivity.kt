@@ -333,6 +333,10 @@ class PlayerActivity : FragmentActivity() {
     }
 
     private fun begin(stream: JSONObject, position: Long) {
+        // co má divák vědět hned (díl je jen v nižší kvalitě, než má nastavenou): jednou u každého videa
+        stream.optString("notice").takeIf { it.isNotEmpty() && stream.optString("track") != track }?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+        }
         lastStream = stream
         track = stream.optString("track")
         if (earlyFor != track) {

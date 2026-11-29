@@ -1000,11 +1000,15 @@ def test_series_page_lists_episodes_that_play_at_once(api, monkeypatch):
     assert [(action["title"], action["subtitle"]) for action in page["actions"]] == [
         ("Přehrát", "1×01 · Pilot"), ("Více o seriálu", ""), ("Do oblíbených", ""), ("Další", "")]
     row = page["rows"][0]                                                    # díly jsou přímo na stránce seriálu
-    assert row["title"] == "1. řada (3 dílů)" and _titles(row["items"]) == ["1×01 · Pilot", "1×02 · Druhý", "1×03 · Třetí"]
+    assert row["title"] == "1. řada (3 dílů)" and _titles(row["items"]) == [
+        "1×01 · Pilot", "1×02 · Druhý", "1×03 · Třetí", "Stáhnout celou řadu"]   # řada jde stáhnout rovnou odtud
     second = row["items"][1]
     assert second["wide"] is True and second["image"].endswith("/e2.jpg") and second["subtitle"] == "Děj"
     assert second["target"] == {"type": "play", "call": "discover_episode_play", "params": dict(show, season=1, episode=2)}
-    assert _titles(second["menu"]) == ["Přehrát", "Vybrat verzi"] and second["menu"][1]["target"]["call"] == "discover_episode"
+    assert _titles(second["menu"]) == ["Přehrát", "Vybrat verzi a kvalitu", "Stáhnout díl na disk"]
+    assert second["menu"][1]["target"]["call"] == "discover_episode"
+    assert second["menu"][2]["target"] == {"type": "command", "call": "discover_download_episode",
+                                           "params": dict(show, season=1, episode=2)}
     assert page["actions"][0]["target"] == row["items"][0]["target"]
 
     monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
@@ -1026,7 +1030,8 @@ def test_series_page_lists_episodes_that_play_at_once(api, monkeypatch):
     assert (resume["title"], resume["subtitle"]) == ("Pokračovat", "1×02 · Druhý")
     assert resume["target"]["params"] == dict(show, season=1, episode=2, resume=True)
     assert page["rows"][0]["items"][1]["progress"] == 25
-    assert _titles(page["rows"][0]["items"][1]["menu"]) == ["Přehrát", "Přehrát od začátku", "Vybrat verzi"]
+    assert _titles(page["rows"][0]["items"][1]["menu"]) == ["Přehrát", "Přehrát od začátku", "Vybrat verzi a kvalitu",
+                                                            "Stáhnout díl na disk"]
     api("progress_save", track=stream["track"], position=1190, total=1200, ended=True)   # dokoukáno: nabídne další
     following = api("discover_title", **show)["actions"][0]
     assert (following["title"], following["subtitle"]) == ("Přehrát další díl", "1×03 · Třetí")
@@ -4662,7 +4667,7 @@ def test_next_episode_after_a_double_episode_and_over_a_gap(api, monkeypatch):
     following = api("play_next", track=played["track"], choice="tv:77:1:1")["next"]
     assert following["target"]["params"]["choice"] == "tv:77:1:3"          # po dvojdílu 1–2 jde třetí díl
     page = api("discover_title", **show)
-    assert [card["watched"] for card in page["rows"][0]["items"]] == [True, True, False, False]
+    assert [card["watched"] for card in page["rows"][0]["items"][:4]] == [True, True, False, False]
     assert page["actions"][0]["subtitle"].startswith("1×03")
     third = api("play", **following["target"]["params"])
     after = api("play_next", track=third["track"], choice="tv:77:1:3")["next"]
@@ -4864,3 +4869,47 @@ def test_person_list_shows_what_is_known_at_once_and_fills_in_the_rest(api, monk
     assert _titles(listing["items"])[:4] == ["Seřadit", "Film 29", "Film 27", "Film 25"]
     rated = api("discover_person", id=9, name="Režisér", dept="Directing", sort="rating")
     assert _titles(rated["items"])[1:3] == ["Film 29", "Film 27"] and len(rated["items"]) == 16
+
+
+def test_series_episode_can_be_downloaded_and_plays_in_lower_quality_when_nothing_better_exists(api, monkeypatch, tmp_path):
+    # Starší seriál je na Přehraj.to jen v horší kvalitě, než je nastavená nejnižší (výchozí je HD): díl
+    # se přesto pustí (s upozorněním), jde vybrat mezi verzemi i stáhnout – jednotlivě i celá řada.
+    low1, low1b = _web(71, "Archa S01E01 CZ 480p", 1200, "300 MB"), _web(72, "Archa S01E01 CZ 360p", 1200, "150 MB")
+    low2 = _web(73, "Archa S01E02 CZ 480p", 1200, "310 MB")
+    good3, low3 = _web(74, "Archa S01E03 CZ 1080p", 1200, "2 GB"), _web(75, "Archa S01E03 CZ 480p", 1200, "300 MB")
+    show = _series(api, monkeypatch, (1, 2, 3), files={
+        "Archa S01E01": [low1b, low1], "Archa S01E02": [low2], "Archa S01E03": [low3, good3]})
+    api("settings_set", min_quality="720")                                         # (výchozí nastavení aplikace)
+    first = api("discover_episode_play", season=1, episode=1, **show)
+    assert first["track"] == low1["id"] and "nižší kvalitě" in first["notice"]     # nejlepší z těch horších
+    third = api("discover_episode_play", season=1, episode=3, **show)
+    assert third["track"] == good3["id"] and "notice" not in third                 # je-li lepší, hraje ta
+    following = api("play_next", track=first["track"], choice=first["choice"])["next"]
+    assert following["target"]["params"]["vid"] == low2["id"]                      # i další díl se najde
+
+    cards = api("discover_episode", season=1, episode=3, **show)["items"]          # výběr verze a kvality
+    assert [card["target"]["params"]["vid"] for card in cards] == [good3["id"], low3["id"]]
+    assert cards[1]["subtitle"].startswith("nižší kvalita, než máte nastavenou")
+    assert not cards[0]["subtitle"].startswith("nižší")
+
+    disk = tmp_path / "usb"
+    disk.mkdir()
+    episode = api("discover_title", **show)["rows"][0]["items"][1]                 # díl 1×02 na stránce seriálu
+    download = next(item for item in episode["menu"] if item["title"] == "Stáhnout díl na disk")
+    answer = api(download["target"]["call"], **download["target"]["params"])
+    assert answer["start"] is True and "1×02" in answer["toast"] and "nižší kvalitě" in answer["toast"]
+    assert list(app_api._downloads()) == [low2["id"]]
+    row = api("discover_title", **show)["rows"][0]["items"]
+    assert row[1]["badges"] == ["Stahuje se"] and _titles(row[1]["menu"])[-1] == "Zrušit stahování"
+    job = api("download_next", dir=str(disk))
+    open(job["path"], "wb").write(b"x" * 10)
+    api("download_finish", vid=low2["id"], size=10)
+    row = api("discover_title", **show)["rows"][0]["items"]
+    assert row[1]["badges"] == ["Staženo"] and _titles(row[1]["menu"])[-1] == "Smazat stažený díl"
+    assert "badges" not in row[0] and _titles(row[0]["menu"])[-1] == "Stáhnout díl na disk"
+
+    season = row[-1]                                                               # celá řada: i díly v horší kvalitě
+    assert season["title"] == "Stáhnout celou řadu" and season["target"]["confirm"]["title"] == "Stáhnout celou řadu?"
+    result = api(season["target"]["call"], **season["target"]["params"])
+    assert result["message"].startswith("Zařazeno ke stažení: 2 dílů") and result["start"] is True
+    assert set(app_api._downloads()) == {low1["id"], low2["id"], good3["id"]}
