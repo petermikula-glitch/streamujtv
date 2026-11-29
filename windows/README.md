@@ -13,7 +13,7 @@ přenést jinam (i na flashku). Do systému se nic nezapisuje.
 | Část | Soubor | Co dělá |
 | --- | --- | --- |
 | Logika | `android/app/src/main/python/` a sdílené moduly ze složky `shared/` | **stejné soubory jako na televizi** (při sestavení se zkopírují do `build/logic`) |
-| Server okna | `promitarna_win/server.py` | jen na `127.0.0.1`, s tajným klíčem v adrese; `POST /api/<akce>` = `app_api.call` |
+| Server okna | `promitarna_win/server.py` | jen na `127.0.0.1`, s tajným klíčem v adrese (bez něj nevydá úvodní stránku ani nic nevykoná), jen pro požadavky s hlavičkou `Host` 127.0.0.1/localhost a jen soubory ze složky `ui`; `POST /api/<akce>` = `app_api.call` |
 | Okno | `ui/index.html`, `ui/app.js`, `ui/style.css` | vykresluje obrazovky podle dat z logiky – cíle karet (`target.type`) jako `Navigator.kt` |
 | Ikony a malby | `build_assets.py` | vektorové ikony Androidu → SVG, malby `drawable-nodpi` beze změny, ikona programu ze znaku loga (do `ui/assets`, negeneruje se do gitu) |
 | Přehrávání | `promitarna_win/player.py` | přibalený **mpv**; pozice se ukládá do logiky (`progress_save`), po dokoukání `play_next` |

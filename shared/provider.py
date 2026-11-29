@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Poskytovatel videí: Přehraj.to.
 
-Sdílený kód (catalog.py, plugin.py) mluví se službou jen přes tento modul.
+Sdílený kód (catalog.py a logika aplikace) mluví se službou jen přes tento modul.
 """
 import prehrajto
 from prehrajto import (CHECK_BAD_LOGIN, CHECK_NO_PREMIUM, CHECK_PREMIUM, LoginError,
@@ -57,7 +57,7 @@ def prefer_ref(new, old):
 
 
 def diagnostics(client):
-    """Stránky účtu pro ladění: {název souboru: obsah}. Citlivé údaje maže plugin."""
+    """Stránky účtu pro ladění: {název souboru: obsah}. Citlivé údaje maže volající."""
     client.login()
     out = {}
     first_video = None

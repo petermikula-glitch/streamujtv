@@ -64,6 +64,8 @@ UPDATE_SOURCE = "https://github.com/petermikula-glitch/streamujtv/releases/downl
 _STATE = {"dir": "", "progress": "", "busy": False}
 _DOWNLOADS_LOCK = threading.RLock()
 _ERRORS_LOCK = threading.Lock()
+# Smí zařízení přehrát chráněné pořady ČT (vestavěný Widevine)? Televize ano; Windows verze si to vypíná.
+DRM_PLAYBACK = True
 _LOCK = threading.Lock()   # dlouhé operace (synchronizace, metadata) běží nejvýš jedna
 
 
@@ -786,7 +788,6 @@ def home(params):
         # velký panel „Pokračovat“ mají sekce Rozkoukané a iVysílání
         heroes = {name: app_extras.hero(lib, state, name) for name in ("progress", "ivysilani")}
     profile = app_extras.current()
-    last = settings.get("last_sync")
     tools = [{"title": "Nástroje", "items": [
         # Hledání tu není: lupa je nahoře na každé obrazovce. Synchronizace s účtem je v Nastavení
         # (nová videa a chybějící hodnocení si aplikace doplňuje sama po otevření).
@@ -2111,6 +2112,10 @@ def _ivys_call(work):
         return work()
     except ivysilani.IvysilaniError as error:
         raise ApiError(str(error))
+    except (AttributeError, KeyError, TypeError, IndexError) as error:
+        # odpověď ČT má jiný tvar, než aplikace čeká: srozumitelná chyba místo „neočekávané“
+        _remember_error("iVysílání", "nečekaný tvar odpovědi: %s: %s" % (type(error).__name__, error))
+        raise ApiError("iVysílání odpovědělo nečekaně. Zkuste to za chvíli znovu.")
 
 
 _IVYS_DOWN = {"until": 0}   # iVysílání neodpovídalo: hlavní obrazovka se na ně chvíli neptá
@@ -2436,6 +2441,9 @@ def _ivys_stream(client, idec, inspect=False):
     except ivysilani.NotPlayable as plain:
         if "území" in str(plain):
             raise ApiError(str(plain))
+        if not DRM_PLAYBACK:
+            # Windows verze chráněné pořady nepřehrává: o chráněný stream se ČT vůbec neptá
+            raise ApiError("Tento pořad ČT chrání. Na počítači ho pusťte na webu iVysílání (ivysilani.cz).")
         try:
             stream = client.vod(idec, drm=True)
         except ivysilani.NotPlayable as protected:

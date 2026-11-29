@@ -4,6 +4,7 @@
 Použije se, jen když je v nastavení vyplněný vlastní (zdarma dostupný) API
 klíč z https://www.themoviedb.org/settings/api – v3 klíč i v4 "Read Access Token".
 """
+import functools
 import json
 import urllib.error
 import urllib.parse
@@ -44,10 +45,24 @@ class TmdbError(Exception):
     pass
 
 
+def _shaped(method):
+    """Odpověď TMDB v nečekaném tvaru (chybějící pole, ``null`` místo seznamu) je chyba TMDB, ne pád:
+    volající umějí zacházet s ``TmdbError``, s ``KeyError`` ne (doplňování údajů by se na takovém
+    titulu zastavilo při každém běhu)."""
+    @functools.wraps(method)
+    def call(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except (KeyError, TypeError, AttributeError, IndexError) as error:
+            raise TmdbError("TMDB: neočekávaná odpověď (%s)" % type(error).__name__)
+    return call
+
+
 class Tmdb(object):
     def __init__(self, key, language="cs-CZ", log=None, timeout=TIMEOUT, cache=None):
         """``cache`` – objekt s ``get(klíč)`` a ``put(klíč, data, ttl)``; chyby se neukládají."""
-        self.key = (key or "").strip()
+        # klíč bez mezer a zalomení (vložený text bývá zalomený): jinak by skončil v chybovém hlášení
+        self.key = "".join((key or "").split())
         self.language = language
         self.log = log or (lambda m: None)
         self.timeout = timeout
@@ -98,7 +113,10 @@ class Tmdb(object):
                 raise TmdbError("TMDB: neplatný API klíč")
             raise TmdbError("TMDB: HTTP %s" % e.code)
         except Exception as e:  # noqa: BLE001
-            raise TmdbError("TMDB je nedostupné: %s" % e)
+            text = str(e)
+            if self.key:
+                text = text.replace(self.key, "…")      # klíč do hlášení a Diagnostiky nepatří
+            raise TmdbError("TMDB je nedostupné: %s" % text)
 
     def genres(self, kind):
         return self._get("/genre/%s/list" % kind).get("genres") or []
@@ -149,6 +167,7 @@ class Tmdb(object):
         data = self._get("/%s/%d/recommendations" % (kind, int(tmdb_id)))
         return [item for item in data.get("results") or [] if isinstance(item, dict) and item.get("id")]
 
+    @_shaped
     def cast(self, tmdb_id, want_series=False, limit=12):
         """Herci titulu: ``[{"id", "name", "character", "photo"}]``. Stejný dotaz jako ``details``."""
         kind = "tv" if want_series else "movie"
@@ -162,6 +181,7 @@ class Tmdb(object):
                            "photo": IMG + "h632" + photo if isinstance(photo, str) and photo.startswith("/") else ""})
         return people
 
+    @_shaped
     def seasons(self, tmdb_id):
         """Řady seriálu bez speciálů: [{"number", "title", "episodes", "poster"}]."""
         data = self._get("/tv/%d" % int(tmdb_id))
@@ -176,6 +196,7 @@ class Tmdb(object):
                             "poster": IMG + "w500" + poster if isinstance(poster, str) and poster.startswith("/") else ""})
         return seasons
 
+    @_shaped
     def search_titles(self, query, page=1):
         data = self._get("/search/multi", query=query, include_adult="false", page=page)
         return ([item for item in data.get("results") or [] if item.get("media_type") in ("movie", "tv")],
@@ -188,6 +209,7 @@ class Tmdb(object):
         return list(dict.fromkeys(entry["title"].strip() for entry in alternatives
                                   if entry.get("iso_3166_1") in ("CZ", "SK") and entry.get("title", "").strip()))
 
+    @_shaped
     def extras(self, kind, tmdb_id):
         """Doplňky k titulu jedním dotazem: ``{"names": české a slovenské názvy, "trailer": klíč
         upoutávky na YouTube | "", "tagline": slogan}``.
@@ -220,11 +242,13 @@ class Tmdb(object):
         """Jak se titul jmenuje česky a slovensky (viz ``extras``)."""
         return self.extras(kind, tmdb_id)["names"]
 
+    @_shaped
     def search_people(self, query, page=1):
         data = self._get("/search/person", query=query, page=page, include_adult="false")
         people = [item for item in data.get("results") or [] if item.get("id") and item.get("name")]
         return people, min(data.get("total_pages") or 0, 500)
 
+    @_shaped
     def acting_credits(self, person_id):
         data = self._get("/person/%d/combined_credits" % person_id)
         entries = {}
@@ -235,6 +259,7 @@ class Tmdb(object):
         return sorted(entries.values(), key=lambda item: item.get("release_date") or item.get("first_air_date") or "",
                       reverse=True)
 
+    @_shaped
     def directing_credits(self, person_id):
         """Filmy a seriály, které osoba režírovala (stejný dotaz jako ``acting_credits``)."""
         data = self._get("/person/%d/combined_credits" % person_id)
@@ -246,6 +271,7 @@ class Tmdb(object):
         return sorted(entries.values(), key=lambda item: item.get("release_date") or item.get("first_air_date") or "",
                       reverse=True)
 
+    @_shaped
     def search(self, query, want_series=False):
         """Seznam kandidátů pro ruční výběr: [{id, title, year, orig_title}]."""
         data = self._get("/search/" + ("tv" if want_series else "movie"), query=query,
@@ -258,6 +284,7 @@ class Tmdb(object):
                         "year": int(date[:4]) if date[:4].isdigit() else 0})
         return out
 
+    @_shaped
     def candidates(self, title, year=0, want_series=False):
         """Tituly, které TMDB najde pod daným názvem, tak jak je vrací (stejný tvar jako položky
         seznamů): pro přiřazení názvu souboru k titulu, o kterém rozhodne volající."""
@@ -268,6 +295,7 @@ class Tmdb(object):
         results = self._get("/search/" + kind, **params).get("results") or []
         return [item for item in results[:10] if isinstance(item, dict) and item.get("id")]
 
+    @_shaped
     def find(self, title, year=0, want_series=False):
         kind = "tv" if want_series else "movie"
         params = {"query": title, "include_adult": "false"}
@@ -306,6 +334,7 @@ class Tmdb(object):
                 return None
         return self.details(best["id"], want_series)
 
+    @_shaped
     def season_episodes(self, tmdb_id, season):
         data = self._get("/tv/%d/season/%d" % (tmdb_id, season), timeout=4)
         episodes = {}
@@ -323,11 +352,13 @@ class Tmdb(object):
             }
         return episodes
 
+    @_shaped
     def collection_movies(self, collection_id):
         parts = self._get("/collection/%d" % collection_id).get("parts") or []
         return sorted((part for part in parts if part.get("id") and part.get("title")),
                       key=lambda part: (part.get("release_date") or "9999-99-99", part["id"]))
 
+    @_shaped
     def details(self, tmdb_id, want_series=False):
         kind = "tv" if want_series else "movie"
         d = self._get("/%s/%s" % (kind, tmdb_id), append_to_response="credits")

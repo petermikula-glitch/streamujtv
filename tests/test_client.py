@@ -2,6 +2,7 @@
 
 import os
 import time
+import urllib.request
 
 import pytest
 
@@ -343,3 +344,23 @@ def test_reads_what_the_site_itself_offers():
     assert [video["title"] for video in videos] == ["Duna 2021 CZ dabing", "F1 2025 CZ"]   # stejné video jen jednou
     assert [(name, count) for name, _url, count in report] == [
         ("Úvodní stránka", 1), ("Nejnovější", 2), ("TOP týdne", 0)]                        # stránka bez videí nevadí
+
+
+def test_original_file_link_must_be_a_web_address_outside_the_site():
+    """Odkaz na originální soubor: jen http(s) a ne stránky samotného webu (ani jeho rozhraní)."""
+    assert prehrajto._file_link("https://cdn.premiumcdn.net/film.mkv?sig=1")
+    for link in ("file:///etc/passwd", "intent://x", "javascript:alert(1)", "", None, "/relativni/cesta",
+                 "https://prehraj.to/prihlaseni", "https://www.prehraj.to/video/abc", "https://prehrajto.cz/prihlaseni"):
+        assert not prehrajto._file_link(link), link
+
+
+def test_account_token_is_not_sent_to_another_host_on_redirect():
+    handler = prehrajto._KeepTokenHome()
+    request = urllib.request.Request("https://prehrajto.cz/api/v2/videos/1/download",
+                                     headers={"Authorization": "Bearer tajny-token", "Accept": "application/json"})
+    elsewhere = handler.redirect_request(request, None, 302, "Found", {}, "https://cdn.example.net/soubor.mkv")
+    assert not any(name.lower() == "authorization" for name in elsewhere.headers)
+    same = handler.redirect_request(request, None, 302, "Found", {}, "https://prehrajto.cz/api/v2/jinam")
+    assert same.headers.get("Authorization") == "Bearer tajny-token"       # na témže serveru zůstává
+    downgraded = handler.redirect_request(request, None, 302, "Found", {}, "http://prehrajto.cz/api/v2/jinam")
+    assert not any(name.lower() == "authorization" for name in downgraded.headers)

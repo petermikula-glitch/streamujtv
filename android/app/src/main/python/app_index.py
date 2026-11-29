@@ -72,12 +72,11 @@ def _plan():
     for kind in ("movie", "tv"):
         for back in range(CZECHOSLOVAK_YEARS):
             steps.append((kind, {"kind": kind, "origin": discover.CZECHOSLOVAK, "year": str(year - back)}, 1))
-    for kind in ("movie", "tv"):
-        try:
-            genres = [genre["id"] for genre in discover._tmdb().genres(kind)
-                      if isinstance(genre, dict) and genre.get("id")]
-        except (TmdbError, api.ApiError):
-            genres = []
+    for kind in ("movie", "tv") if GENRE_PAGES else ():
+        # Číselník žánrů se nepodařilo načíst: plán by vyšel kratší a uložená pozice by v něm ukazovala
+        # jinam (nebo za konec – „průchod dokončen“). Chyba se proto předá dál a krok se zkusí příště.
+        genres = [genre["id"] for genre in discover._tmdb().genres(kind)
+                  if isinstance(genre, dict) and genre.get("id")]
         for genre in genres:
             steps += [(kind, {"kind": kind, "genre": str(genre)}, page) for page in range(1, GENRE_PAGES + 1)]
     # rok po roce od nejnovějších: nejdřív první stránky všech let, pak další
@@ -127,7 +126,10 @@ def step(limit=None):
     state, today = _state(), _today()
     if state.get("day") != today:
         state.update(day=today, count=0)
-    plan = _plan()
+    try:
+        plan = _plan()
+    except (TmdbError, api.ApiError):
+        return {"done": False, "checked": 0, "failed": True}
     position = int(state.get("step") or 0)
     if position >= len(plan):
         if time.time() - float(state.get("finished") or 0) < CYCLE_EVERY:

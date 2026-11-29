@@ -51,6 +51,10 @@ ONLY_PAGES = 3                   # výpis „jen dostupné“: jedno načtení =
 SORT_PAGES = 15                  # seřazený výpis: tolik stránek TMDB v původním pořadí se seřadí (stejný výběr)
 SORT_WINDOW = 60                 # … a tolik karet z něj na jedno načtení
 SORT_VERIFY = 40                 # neověřených titulů seřazeného výpisu se najednou zařadí k ověření nejvýš tolik
+PAGE_RETRY = 60                  # s, po které se nenačtená stránka výpisu z TMDB zkusí znovu
+_PAGE_FAILED = {}                # {popis stránky: do kdy se nezkouší}
+IVYS_PACE = 0.4                  # s mezi dotazy do iVysílání při ověřování (ohleduplnost k ČT)
+_IVYS_PACE = {"next": 0.0}
 FAR_AFTER = 60                   # tituly výpisu za touto pozicí se ověřují pomaleji (šetří Přehraj.to)
 FAR_GAP = 3.0                    # … po každé jejich dávce se tolik sekund počká
 NEWEST_PAGES = 3                 # výběr podle země, žánru nebo roku: navíc tolik stránek nejnovějších titulů
@@ -631,6 +635,14 @@ def _ivys_match(kind, names, year):
     query = next((name for name in names if name), "")
     if not query:
         return ""
+    if IVYS_PACE:
+        # dotazy do iVysílání mají rozestup, i když se ověřuje víc titulů souběžně
+        with _PACE_LOCK:
+            now = time.time()
+            start = max(now, _IVYS_PACE["next"])
+            _IVYS_PACE["next"] = start + IVYS_PACE
+        if start > now:
+            time.sleep(start - now)
     try:
         client = api._ivys(timeout=5)
         for show in client.search_shows(query, 0, 8)[1]:
@@ -936,6 +948,8 @@ def _checking_note(state):
     if state.get("rechecking"):
         # starší údaje se potichu ověřují znovu: výpis se za chvíli obnoví, kdyby se něco změnilo
         return {"refresh": RECHECK_REFRESH}
+    if state.get("partial"):
+        return {"status": "Část výpisu se z TMDB nepodařilo načíst – zkuste to za chvíli znovu."}
     return {}
 
 
@@ -1158,10 +1172,18 @@ def _collect_sorted(params, state, sort):
     requests += [dict(base, sort="new", page=number) for number in range(1, NEWEST_PAGES + 1)] if newest else []
     if requests:
         def load(request):
+            # Stránka, která se nenačetla, se chvíli nezkouší: výpis se při ověřování obnovuje každé
+            # dvě sekundy a ptal by se na všechny nepovedené stránky pořád dokola.
+            key = json.dumps(request, sort_keys=True)
+            if _PAGE_FAILED.get(key, 0) > time.time():
+                state["partial"] = True
+                return []
             try:
                 return _list_items(request)[0] or []
             except TmdbError:
-                return []   # chybějící stránka jen zmenší výběr
+                _PAGE_FAILED[key] = time.time() + PAGE_RETRY
+                state["partial"] = True
+                return []   # chybějící stránka jen zmenší výběr (a výpis to řekne)
         with ThreadPoolExecutor(max_workers=4) as pool:
             for more in pool.map(load, requests):
                 items = list(items) + list(more)

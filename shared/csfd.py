@@ -6,7 +6,7 @@
 používají strukturovaná data JSON-LD (schema.org Movie/TVSeries), která jsou
 stabilnější než CSS třídy; HTML selektory slouží jako záloha.
 
-Od roku 2025 ČSFD chrání web anti-bot ochranou (Anubis). Doplněk ji záměrně
+Od roku 2025 ČSFD chrání web anti-bot ochranou (Anubis). Aplikace ji záměrně
 NEOBCHÁZÍ: když místo stránky přijde výzva proti botům, vyhodí se
 ``CsfdBlocked`` a katalog použije záložní zdroj (TMDB) nebo ruční zadání.
 """

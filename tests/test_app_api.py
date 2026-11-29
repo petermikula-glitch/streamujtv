@@ -24,6 +24,8 @@ def api(tmp_path, monkeypatch):
     app_api.app_discover._PAUSED.clear()   # žádná služba není z dřívějšího testu „mimo provoz“
     # výpisy z Objevuj v testech na ověření dostupnosti čekají; ověřování na pozadí má vlastní test
     monkeypatch.setattr(app_api.app_discover, "BACKGROUND", False)
+    monkeypatch.setattr(app_api.app_discover, "IVYS_PACE", 0)   # v testech bez rozestupu dotazů do iVysílání
+    app_api.app_discover._PAGE_FAILED.clear()
     # nejnižší nabízená kvalita je v aplikaci zapnutá (Full HD a vyšší); testy ji zapínají jen tam, kde o ni jde
     monkeypatch.setattr(app_api, "MIN_QUALITY_DEFAULT", "")
     app_api.app_discover._VERIFY.update(queue=[], active=set(), thread=None, failed={}, hold=0, strikes={},
@@ -3207,7 +3209,8 @@ def test_rate_limit_stops_background_checks_but_not_the_person(api, monkeypatch)
     films = [{"id": 11, "title": "Pelíšky", "release_date": "1999-04-08"},
              {"id": 12, "title": "Kolja", "release_date": "1996-05-15"}]
     _fake_tmdb(monkeypatch, {"/movie/popular": {"results": films, "total_pages": 1},
-                             "/tv/popular": {"results": [], "total_pages": 1}})
+                             "/tv/popular": {"results": [], "total_pages": 1},
+                             "/genre/movie/list": {"genres": []}, "/genre/tv/list": {"genres": []}})
     asked = []
     answer = {"limit": True}
 
@@ -4633,3 +4636,33 @@ def test_downloaded_version_marked_as_other_content_is_not_played_from_disk(api,
     assert other["track"] == _web(72, "")["id"]
     again = api("discover_movie_play", **FILM)
     assert again["track"] == _web(72, "")["id"] and again["local"] is False
+
+
+def test_crawl_waits_when_the_genre_list_is_unavailable(api, monkeypatch):
+    # Bez číselníku žánrů by plán procházení vyšel kratší a uložená pozice by v něm ukazovala jinam
+    # (nebo za konec – „dokončeno“): krok se odloží a pozice zůstane.
+    index = app_api.app_index
+    api("settings_set", tmdb_key="k" * 32)
+    _fake_tmdb(monkeypatch, {"/movie/popular": {"results": [], "total_pages": 1}})   # žánry TMDB nevydá
+    state = index._state()
+    state.update(step=350, day=index._today(), count=0)
+    index._save(state)
+    assert index.step() == {"done": False, "checked": 0, "failed": True}
+    assert index._state()["step"] == 350
+
+
+def test_windows_never_asks_for_a_protected_stream(api, monkeypatch):
+    """Windows verze chráněné pořady ČT nepřehrává – a o chráněný stream se ani neptá (DRM_PLAYBACK)."""
+    asked = []
+
+    class Client(object):
+        def vod(self, idec, drm=False):
+            asked.append(drm)
+            raise app_api.ivysilani.NotPlayable("Pořad je chráněný.")
+
+    monkeypatch.setattr(app_api, "DRM_PLAYBACK", False)
+    with pytest.raises(app_api.ApiError, match="ČT chrání"):
+        app_api._ivys_stream(Client(), "123")
+    assert asked == [False]
+    with pytest.raises(app_api.ApiError, match="nečekaně"):                 # nečekaný tvar odpovědi není pád
+        app_api._ivys_call(lambda: {}["chybi"])

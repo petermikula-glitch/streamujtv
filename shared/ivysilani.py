@@ -7,7 +7,8 @@
   HLS streamu a titulky; živé vysílání ``…/playlist-live/v1/stream-data/channel/<kanál>``.
   Ověřeno proti živému webu 2026-11.
 
-Běžně se o stream žádá s ``canPlayDrm=false`` (Windows verze chráněný obsah nepřehrává) a když ho
+Běžně se o stream žádá s ``canPlayDrm=false`` (Windows verze o chráněný ani nežádá, viz
+``app_api.DRM_PLAYBACK``) a když ho
 Česká televize odmítne vydat (práva, území), předá se uživateli její vysvětlení. Aplikace pro Android TV
 může požádat i o chráněný stream (``vod(idec, drm=True)``) a přehrát ho vestavěným Widevine zařízení –
 výhradně s adresou licence, kterou rozhraní samo vrátí. Územní omezení se neobchází.
@@ -495,7 +496,7 @@ class Client(object):
         data = self._request(VOD % idec + self._stream_query(drm))
         streams = [s for s in data.get("streams") or [] if isinstance(s, dict) and _text(s.get("url"))]
         if not streams:
-            raise NotPlayable(_playability_message(data) or "Tento pořad nelze v doplňku přehrát "
+            raise NotPlayable(_playability_message(data) or "Tento pořad nelze v aplikaci přehrát "
                               "(chráněný obsah nebo dočasně nedostupné video).")
         stream = streams[0]
         subtitles = []

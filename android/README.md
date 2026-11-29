@@ -133,9 +133,12 @@ Postranní nabídka má pět sekcí; každá je stránka s vlastními řadami (`
 první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak Objevuj):
 
 - **Oblíbené** – řady Filmy a Seriály; v každé jsou tituly z Přehraj.to i oblíbené pořady z iVysílání
-  (ty mají v popisku „iVysílání“).
+  (ty mají v popisku „iVysílání“). Oblíbený film z Objevuj se klepnutím rovnou pustí, oblíbený seriál
+  otevře stránku se všemi řadami a díly.
 - **Rozkoukané** – nahoře panel s naposledy rozkoukaným videem, řady Filmy a Seriály (obě služby
-  pohromadě, naposledy přehrané první), Další díly a dlaždice Naposledy přehrané. Video se sem zařadí
+  pohromadě, naposledy přehrané první) a dlaždice Naposledy přehrané. Seriál z Objevuj tu má jednu kartu
+  s plakátem, dokud se nedokouká poslední díl: pokračuje naposledy přehraným dílem, jinak pustí další
+  (`next_up_entries`, `discover_series_play`). Video se sem zařadí
   po minutě přehrávání (`IN_PROGRESS_MIN` v `db.py`); kratší puštění
   je jen v Naposledy přehraných.
 - **Objevuj** – velké dlaždice Filmy, Seriály a Hledat a pod nimi řady právě populárních filmů
@@ -143,8 +146,9 @@ první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak 
   aby hlavní obrazovka nečekala na síť (bez klíče TMDB chybí).
   Dlaždice Filmy a Seriály otevírají vlastní obrazovku (cíl typu `page`, akce `discover_home`,
   `PageActivity`): mřížka velkých dlaždic, tři vedle sebe (řady s příznakem `tiles`, další řada mřížky
-  nemá nadpis) – Objevuj filmy (6 dlaždic) a Moje filmy (Stažené filmy, Filmy z mého účtu, Hledat),
-  pod ní nově přidané filmy z účtu; u seriálů obdobně.
+  nemá nadpis) – Objevuj filmy (8 dlaždic: Vše a Nově na Přehraj.to, Novinky, Populární, Nejlépe
+  hodnocené, Podle roku, Podle žánru, Československé) a Moje filmy (Stažené filmy, Hledat); u seriálů
+  obdobně. V sekci Objevuj je navíc dlaždice Všechny filmy a seriály.
 - **iVysílání** – živé kanály, rozkoukané pořady, Moje pořady a kategorie; nic jiného.
 - **Nástroje** – návod, stahování, nastavení a přihlášení, jazyk a kvalita, profily, záloha a diagnostika.
   Co má cestu jinde nebo běží samo, tu dlaždici nemá: hledání (lupa je nahoře na každé obrazovce),
@@ -337,7 +341,7 @@ si pamatuje (`index:state`), celý plán opakuje nejdřív po `CYCLE_EVERY`. Vý
 `avail:…`, takže projitý výpis je hned. Záznam nese i souhrn verzí (`_summary`: jaký dabing je k mání
 a nejlepší známé rozlišení), údaje pro kartu a čas `f`, odkdy je titul na Přehraj.to: podle něj je řada
 a výpis „Nově na Přehraj.to“ (`discover_fresh`; titul, který tam dřív nebyl a přibyl, nebo čerstvá novinka).
-Karty mají štítky CZ/SK (dabing) a 4K, filtr výpisu umí „jen s dabingem“. Stav je v Diagnostice, i s deníkem
+Karty mají štítky CZ/SK (dabing) a 4K. Stav je v Diagnostice, i s deníkem
 seznamu (`index:journal`, `journal_text`): odkdy se vede, změny nastavení, které se ho týkaly, a nečekaný
 úbytek záznamů (`watch`) – aby šlo poznat, proč seznam ubyl nebo začal znovu. Řádek „Seznam dostupných titulů“
 říká, kolik titulů je prověřeno, kolik z nich je k mání a kolik se nenašlo; „dnes prověřeno“ počítá jen
@@ -378,9 +382,10 @@ Při předvolbě „nejvyšší dostupná“ má mezi verzemi stejné kvality p�
 (větší na minutu) a soubor označený jen „HD“ se od 6 Mb/s řadí mezi Full HD (`_version_rank`).
 Změna předvolby jazyka nebo kvality platí hned: obrazovka se načte znovu a verze, které si uživatel
 dřív u titulů vybral ručně, přestanou mít přednost (`settings_set` je zapomene).
-Řada **Další díly** na hlavní obrazovce: po dokoukaném dílu z katalogu ten následující a seriály
-z Objevuj, které se naposledy přehrávaly (vedou na stránku seriálu s tlačítkem Pokračovat). Seriál jde
-z řady odebrat („Nenabízet další díly“ v nabídce karty); vrátí se, jakmile se z něj zase něco pustí.
+Po dokoukaném dílu z katalogu se v Rozkoukaných nabízí ten následující; seriál z Objevuj tam má svou
+kartu (viz výše). Seriál jde z Rozkoukaných odebrat v nabídce karty; vrátí se, jakmile se z něj zase
+něco pustí. V přehrávači je u dílu vpravo dole tlačítko „Další díl“ a při závěrečných titulcích se
+další díl nabídne sám (`prefetchNext`, `checkCredits` v `PlayerActivity`; logika `play_next` s `early`).
 Po třech dílech spuštěných samočinně bez jediného stisku ovladače se přehrávač zeptá „Ještě se
 díváte?“ a další díl už sám nepustí.
 
@@ -487,8 +492,8 @@ Tři tlačítka: znovu zkontrolovat, zkouška Přehraj.to a hlášení.
 **Rozkoukané – jedna karta za seriál** (`_progress_rows`, `app_discover.series_key`, `next_up_entries`):
 v řadě Seriály má každý seriál jedinou kartu – naposledy přehraný rozkoukaný díl, a když je dokoukaný,
 rovnou další díl z katalogu. Seriál se pozná podle titulu z Objevuj (`art:<video>`), jinak podle seriálu
-v katalogu; pořady z iVysílání podle pořadu. Seriály z Objevuj, u kterých se pokračuje dalším dílem,
-zůstávají v řadě Další díly (karta vede na jejich stránku, ta nabídne díl, kterým se pokračuje).
+v katalogu; pořady z iVysílání podle pořadu. Díl seriálu z Objevuj puštěný jinudy (hledání, velký panel)
+se k seriálu přiřadí podle názvu (`series_aliases`, `series_history`), takže seriál má jen jednu kartu.
 
 **Noční režim zvuku** (`NightAudioProcessor` ve `StereoAudio.kt`, řádek v okně Zvuk, nastavení
 `audio_night` pro celé zařízení): kompresor dynamiky (práh −20 dB, poměr 4 : 1, zesílení +8 dB, náběh
@@ -543,9 +548,14 @@ a tlačítko Přehrát hraje z disku; platí to i tehdy, když hledání na Pře
 
 **Průvodce prvním spuštěním** (`WelcomeActivity`): účet, klíč TMDB a předvolby; nabídne se jen jednou.
 
-**Filtry výpisů**: výpisy z Objevuj i filmy a seriály vlastního katalogu začínají kartou Filtr (cíl
-typu `filter`). Aplikace si zavolá `discover_filters` nebo `catalog_filters`, ukáže skupiny (žánr,
-období, hodnocení, země, řazení) a po výběru hodnoty načte stejný výpis s parametry, které volba nese.
+**Řazení výpisů**: výpisy z Objevuj začínají kartou Seřadit (cíl typu `filter`, akce `discover_sorts`,
+u Vše a Nově na Přehraj.to `index_sorts` a `fresh_sorts`): podle hodnocení, roku nebo oblíbenosti.
+Výpis bere prvních `SORT_PAGES` stránek TMDB (u výběrů podle země, žánru a roku i pár stránek
+nejnovějších), ukáže z nich tituly k mání a jejich počet vrací v `count` – obrazovka ho píše do nadpisu.
+Filmy a seriály vlastního katalogu mají dál kartu Filtr (`catalog_filters`).
+
+**„Jiný obsah?“** v přehrávači (`play_wrong`): verze, ve které hraje něco jiného než vybraný titul, se
+zapamatuje (`wrong:<titul>`), k titulu se už nenabídne a pustí se další nejlepší.
 
 **Hledání osob** (`find_people`, `people_rows`, `discover_person` v `app_discover.py`): hledání nabízí řadu
 Herci a režiséři z TMDB. Zůstanou v ní jen lidé, jejichž jméno hledanému výrazu opravdu odpovídá (každé

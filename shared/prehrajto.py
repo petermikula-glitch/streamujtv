@@ -510,6 +510,30 @@ class KeepAliveHTTPSHandler(urllib.request.HTTPSHandler):
         return wrapped
 
 
+def _file_link(url):
+    """Je to adresa souboru? Jen http(s) a ne stránky samotného webu (video, přihlášení, rozhraní)."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return False
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    own = ("prehraj.to", "prehrajto.cz")
+    return bool(host) and not any(host == name or host.endswith("." + name) for name in own)
+
+
+class _KeepTokenHome(urllib.request.HTTPRedirectHandler):
+    """Přesměrování na jiný server (nebo z https na http) nesmí odnést hlavičku ``Authorization``
+    s přihlášením k účtu: nový požadavek jde bez ní."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            old, target = urllib.parse.urlsplit(req.full_url), urllib.parse.urlsplit(newurl)
+            if (old.scheme, old.hostname) != (target.scheme, target.hostname):
+                for store in (new.headers, new.unredirected_hdrs):
+                    for name in [name for name in store if name.lower() == "authorization"]:
+                        del store[name]
+        return new
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -701,7 +725,7 @@ class PrehrajtoClient(object):
             "User-Agent": USER_AGENT, "Accept": "application/json", "Authorization": "Bearer " + token})
         self.log("prehrajto: API %s" % path)
         try:
-            resp = urllib.request.urlopen(req, timeout=TIMEOUT)
+            resp = urllib.request.build_opener(_KeepTokenHome()).open(req, timeout=TIMEOUT)
             try:
                 data = json.loads(resp.read().decode("utf-8"))
             finally:
@@ -928,7 +952,7 @@ class PrehrajtoClient(object):
         if vid:
             try:
                 data = (self.api("videos/%s/download" % vid) or {}).get("data") or {}
-                if data.get("download_link"):
+                if _file_link(data.get("download_link")):
                     return data["download_link"]
             except PrehrajtoError as e:
                 if isinstance(e, (LoginError, TemporaryError)):
@@ -938,8 +962,7 @@ class PrehrajtoClient(object):
         if location:
             target = urllib.parse.urljoin(BASE, location)
             # přesměrování zpět na web (stránka videa, přihlášení) není odkaz na soubor
-            host = (urllib.parse.urlsplit(target).hostname or "").lower()
-            if host != "prehraj.to" and not host.endswith(".prehraj.to"):
+            if _file_link(target):
                 return target
         if api_error:
             raise api_error

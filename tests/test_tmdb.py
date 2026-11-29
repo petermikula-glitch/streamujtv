@@ -72,3 +72,27 @@ def test_tmdb_find_rejects_a_clear_mismatch(monkeypatch):
     assert client.find("Uplne jiny film", 1999) == {"tmdb_id": 7}  # název sedí, rok je v názvu souboru špatně
     assert client.find("Jiný film", 2016) == {"tmdb_id": 7}        # rok o jedna vedle (premiéra v jiné zemi)
     assert client.find("Jiný film") == {"tmdb_id": 7}              # bez roku se chování nemění
+
+
+def test_tmdb_key_never_reaches_error_texts_and_odd_answers_are_tmdb_errors(monkeypatch):
+    import tmdb
+    token = "eyJ" + "a" * 60
+    client = tmdb.Tmdb(token[:30] + "\n  " + token[30:])                    # vložený klíč bývá zalomený
+    assert client.key == token
+
+    def refuse(request, timeout=None):
+        raise ValueError("Invalid header value b'Bearer %s'" % token)
+
+    monkeypatch.setattr(tmdb.urllib.request, "urlopen", refuse)
+    with pytest.raises(tmdb.TmdbError) as failure:
+        client._fetch("/movie/1", 5, {})
+    assert token not in str(failure.value)
+
+    monkeypatch.setattr(client, "_get", lambda path, **params: {"id": 7, "genres": None, "credits": {"crew": None}})
+    try:                                                                     # nečekaný tvar: TmdbError, ne pád
+        client.details(7)
+    except tmdb.TmdbError:
+        pass
+    monkeypatch.setattr(client, "_get", lambda path, **params: {"results": [{"title": "Bez čísla"}]})
+    with pytest.raises(tmdb.TmdbError):
+        client.find("Bez čísla", 1999)
