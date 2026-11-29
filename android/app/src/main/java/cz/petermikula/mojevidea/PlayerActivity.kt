@@ -52,9 +52,12 @@ class PlayerActivity : FragmentActivity() {
         const val NEXT_COUNTDOWN = 10  // sekund, než se další díl spustí sám
         const val ASK_RESUME_AFTER_MS = 60_000L  // kratší rozkoukání se naváže bez ptaní
         const val HEALTHY_AFTER_MS = 120_000L    // po takové době hraní se chyba bere jako nová, ne opakovaná
+        const val STATE_CALL = "call"
+        const val STATE_PARAMS = "params"
         const val STILL_WATCHING_AFTER = 3       // tolik dílů se spustí samo bez jediného stisku ovladače
         const val CREDITS_MS = 120_000L          // tolik před koncem dílu (závěrečné titulky) se nabídne další díl
         const val CREDITS_SHARE = 0.08           // … u krátkých dílů nejvýš tato část jejich délky
+        const val CREDITS_QUIET_MS = 8_000L      // tak dlouho po stisku ovladače se nabídka při titulcích neotevře
     }
 
     private var player: ExoPlayer? = null
@@ -132,6 +135,8 @@ class PlayerActivity : FragmentActivity() {
     private var earlyFor = ""            // ke kterému dílu patří
     private var creditsOffered = false   // nabídka při titulcích už byla (zavřená se znovu neotvírá)
     private var panelEarly = false       // panel s dalším dílem je otevřený, zatímco díl ještě hraje
+    private var session = 0              // roste s každým dalším dílem: pozdní odpovědi starého dílu se zahodí
+    private var lastKey = 0L             // kdy uživatel naposledy sáhl na ovladač
     private lateinit var nextEpisodeButton: Button
     private val credits = object : Runnable {
         override fun run() {
@@ -143,6 +148,10 @@ class PlayerActivity : FragmentActivity() {
     /** Odpočet do samočinného spuštění dalšího dílu. */
     private val tick = object : Runnable {
         override fun run() {
+            if (!hasWindowFocus()) {
+                handler.postDelayed(this, 1000)   // přes otevřené okno se nic samo nespouští: odpočet čeká
+                return
+            }
             if (countdown <= 0) {
                 unattended++
                 startNext()
@@ -205,8 +214,14 @@ class PlayerActivity : FragmentActivity() {
                 if (visibility == View.VISIBLE) handler.post(clock) else if (hadFocus) playerView.requestFocus()
             }
         )
-        call = intent.getStringExtra(Navigator.EXTRA_CALL).orEmpty()
-        params = JSONObject(intent.getStringExtra(Navigator.EXTRA_PARAMS) ?: "{}")
+        // po obnovení obrazovky systémem se pokračuje tím, co hrálo naposledy (ne prvním dílem večera)
+        call = savedInstanceState?.getString(STATE_CALL) ?: intent.getStringExtra(Navigator.EXTRA_CALL).orEmpty()
+        params = try {
+            JSONObject(savedInstanceState?.getString(STATE_PARAMS) ?: intent.getStringExtra(Navigator.EXTRA_PARAMS) ?: "{}")
+        } catch (error: org.json.JSONException) {
+            JSONObject()
+        }
+        if (savedInstanceState != null) params.put("resume", true)
         Api.call("subtitle_style") { result ->
             if (isFinishing || isDestroyed) return@call
             result.data?.let { style ->
@@ -320,6 +335,16 @@ class PlayerActivity : FragmentActivity() {
     private fun begin(stream: JSONObject, position: Long) {
         lastStream = stream
         track = stream.optString("track")
+        if (earlyFor != track) {
+            // jiný díl nebo film: nabídka dalšího dílu z minula mizí
+            earlyNext = null
+            panelEarly = false
+            nextPanel.visibility = View.GONE
+        } else if (earlyNext != null) {
+            // tentýž díl, jen se přehrávač sestavil znovu (zvuk, titulky, nový pokus): hlídání titulků běží dál
+            handler.removeCallbacks(credits)
+            handler.post(credits)
+        }
         choice = stream.optString("choice").ifEmpty { params.optString("choice") }
         local = stream.optBoolean("local")  // soubor stažený na disku: cesta místo adresy
         // OpenSubtitles se nabízí u každého videa z Přehraj.to; bez klíče v Nastavení volba řekne, co vyplnit
@@ -448,7 +473,14 @@ class PlayerActivity : FragmentActivity() {
                     }
                 } else if (state == Player.STATE_ENDED) {
                     saveProgress(ended = true)
-                    offerNext()
+                    if (panelEarly && nextPanel.visibility == View.VISIBLE) {
+                        // nabídka dalšího dílu už je otevřená (titulky): zůstává, jak je – odpočet ani
+                        // výběr se neobnovuje; od teď je to nabídka po dokoukání (Zavřít = konec)
+                        panelEarly = false
+                        playerView.useController = false
+                    } else {
+                        offerNext()
+                    }
                 }
             }
 
@@ -564,6 +596,7 @@ class PlayerActivity : FragmentActivity() {
                                 params = again.optJSONObject("params") ?: params
                             }
                             retried = false
+                            started = false   // jiná verze: znovu „spuštěno“ a zjištění dalšího dílu
                             forcedPosition = resumeAt
                             if (!handOver(other)) play(other)
                         }
@@ -591,14 +624,15 @@ class PlayerActivity : FragmentActivity() {
             (exo.playbackState == Player.STATE_READY || exo.playbackState == Player.STATE_BUFFERING)
     }
 
-    private fun saveProgress(ended: Boolean, first: Boolean = false) {
+    /** `skipped`: díl se přeskakuje na další – uloží se jako dokoukaný (pozice = délka), ať je kdekoli. */
+    private fun saveProgress(ended: Boolean, first: Boolean = false, skipped: Boolean = false) {
         val exo = player ?: return
         if (live || track.isEmpty()) return
         val total = exo.duration
         if (total == C.TIME_UNSET || total <= 0) return
         Api.send(
             "progress_save",
-            JSONObject().put("track", track).put("position", exo.currentPosition / 1000.0)
+            JSONObject().put("track", track).put("position", (if (skipped) total else exo.currentPosition) / 1000.0)
                 .put("total", total / 1000.0).put("ended", ended).put("started", first),
         )
     }
@@ -639,7 +673,12 @@ class PlayerActivity : FragmentActivity() {
             .setSingleChoiceItems(Dialogs.choices(this, names), current) { dialog, which ->
                 dialog.dismiss()
                 if (search.isNotEmpty() && which == names.size - 1) {
-                    if (subtitleSearch) findSubtitles() else explainSubtitleSearch()
+                    if (subtitleSearch) findSubtitles() else Api.call("settings_get") { settings ->
+                        if (isFinishing || isDestroyed) return@call
+                        // klíč mohl přibýt v Nastavení až během přehrávání
+                        subtitleSearch = settings.data?.optString("os_key").orEmpty().isNotEmpty()
+                        if (subtitleSearch) findSubtitles() else explainSubtitleSearch()
+                    }
                     return@setSingleChoiceItems
                 }
                 // přehrávač se mezitím mohl vyměnit (další díl, nový pokus): volba patří tomu, který hraje
@@ -692,6 +731,7 @@ class PlayerActivity : FragmentActivity() {
                 params = again.optJSONObject("params") ?: params
             }
             retried = false
+            started = false      // nová verze: znovu „spuštěno“ a zjištění dalšího dílu
             forcedPosition = 0   // jiná verze od začátku
             if (!handOver(other)) play(other)
         }
@@ -1053,6 +1093,12 @@ class PlayerActivity : FragmentActivity() {
 
     /** Dokud je výběr v horní liště, ovládání nezmizí pod rukama. */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        lastKey = System.currentTimeMillis()
+        if (event.keyCode == KeyEvent.KEYCODE_BACK && panelEarly && nextPanel.visibility == View.VISIBLE) {
+            // nabídka při titulcích: Zpět ji zavře a díl hraje dál (nezavírá celý přehrávač)
+            if (event.action == KeyEvent.ACTION_UP) closeEarlyPanel()
+            return true
+        }
         if (event.action == KeyEvent.ACTION_DOWN) unattended = 0  // někdo se dívá
         if (top.hasFocus() && event.action == KeyEvent.ACTION_DOWN) playerView.showController()
         return super.dispatchKeyEvent(event)
@@ -1066,8 +1112,9 @@ class PlayerActivity : FragmentActivity() {
         earlyFor = track
         earlyNext = null
         creditsOffered = false
+        val round = session
         Api.call("play_next", JSONObject().put("track", asked).put("choice", choice).put("early", true)) { result ->
-            if (isFinishing || isDestroyed || asked != track) return@call
+            if (isFinishing || isDestroyed || asked != track || round != session) return@call
             val next = result.data?.optJSONObject("next") ?: return@call
             if (next.optJSONObject("target")?.optString("type") != "play") return@call
             earlyNext = next
@@ -1081,6 +1128,10 @@ class PlayerActivity : FragmentActivity() {
         val exo = player ?: return
         val next = earlyNext ?: return
         if (creditsOffered || earlyFor != track || !exo.isPlaying || nextPanel.visibility == View.VISIBLE) return
+        // Nabídka nesmí brát ovladač z ruky: ne když je vidět ovládání (uživatel přetáčí), ne těsně po
+        // stisku tlačítka a ne přes otevřené okno (titulky, zvuk, „Jiný obsah?“).
+        if (playerView.isControllerFullyVisible || top.hasFocus() || !hasWindowFocus() ||
+            System.currentTimeMillis() - lastKey < CREDITS_QUIET_MS) return
         val total = exo.duration
         if (total == C.TIME_UNSET || total <= 0) return
         val window = minOf(CREDITS_MS, (total * CREDITS_SHARE).toLong())
@@ -1093,7 +1144,7 @@ class PlayerActivity : FragmentActivity() {
     private fun playEarlyNext() {
         val next = earlyNext ?: return
         nextTarget = Target.from(next.optJSONObject("target")) ?: return
-        saveProgress(ended = true)
+        saveProgress(ended = true, skipped = true)
         panelEarly = false
         startNext()
     }
@@ -1138,8 +1189,9 @@ class PlayerActivity : FragmentActivity() {
         playerView.hideController()
         playerView.useController = false
         val ended = track
+        val asked = session
         Api.call("play_next", JSONObject().put("track", ended).put("choice", choice)) { result ->
-            if (isFinishing || isDestroyed || ended != track) return@call
+            if (isFinishing || isDestroyed || ended != track || asked != session) return@call
             if (!visible) {
                 finish()  // uživatel mezitím odešel: další díl se na pozadí nenabízí ani nespouští
                 return@call
@@ -1165,10 +1217,11 @@ class PlayerActivity : FragmentActivity() {
     private fun startNext() {
         val target = nextTarget ?: return
         if (panelEarly) {
-            saveProgress(ended = true)   // z titulků rovnou dál: díl se počítá jako zhlédnutý
+            saveProgress(ended = true, skipped = true)   // z titulků rovnou dál: díl se počítá jako zhlédnutý
             panelEarly = false
-            playerView.useController = true
         }
+        playerView.useController = true
+        session++                        // odpovědi a časovače končícího dílu už neplatí
         handler.removeCallbacks(credits)
         nextEpisodeButton.visibility = View.GONE
         handler.removeCallbacks(tick)
@@ -1176,7 +1229,8 @@ class PlayerActivity : FragmentActivity() {
         nextTarget = null
         nextPanel.visibility = View.GONE
         if (target.type == "play") {
-            // další video ve stejném přehrávači
+            // další video ve stejném přehrávači; starý se uvolní hned, ať už nezapisuje pozici končícího dílu
+            release()
             call = target.call
             params = target.params
             started = false
@@ -1228,6 +1282,11 @@ class PlayerActivity : FragmentActivity() {
     }
 
     private fun fail(text: String) {
+        stopCountdown()                  // přes chybu se další díl sám nespustí
+        nextTarget = null
+        panelEarly = false
+        nextPanel.visibility = View.GONE
+        nextEpisodeButton.visibility = View.GONE
         release()
         playerView.hideController()
         playerView.useController = false
@@ -1248,6 +1307,12 @@ class PlayerActivity : FragmentActivity() {
         player = null  // nejdřív odpojit: posluchač uvolňovaného přehrávače už nic neřídí
         playerView.player = null
         old?.release()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_CALL, call)
+        outState.putString(STATE_PARAMS, params.toString())
     }
 
     override fun onPause() {

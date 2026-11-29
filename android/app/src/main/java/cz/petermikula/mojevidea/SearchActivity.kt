@@ -136,8 +136,12 @@ class SearchActivity : FragmentActivity() {
             .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
         if (language) intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "cs-CZ")
         try {
+            // „poslouchá se“ platí hned od spuštění (ne až od připravenosti): druhý stisk ani odchod
+            // z obrazovky tak nenechají rozpoznávání běžet na pozadí
+            listening = true
             speech.startListening(intent)
         } catch (error: RuntimeException) {
+            stopped()
             android.util.Log.w("Promitarna", "rozpoznávání řeči se nespustilo", error)
             note(voiceError(SpeechRecognizer.ERROR_CLIENT))
         }
@@ -253,7 +257,12 @@ class SearchActivity : FragmentActivity() {
 
     /** Dotaz, se kterým se Hledat otevírá: z aplikace (parametr `q`), nebo od Asistenta Google a systému. */
     private fun preparedQuery(intent: Intent): String {
-        val inApp = JSONObject(intent.getStringExtra(Navigator.EXTRA_PARAMS) ?: "{}").optString("q").trim()
+        // obrazovku smí otevřít i systém a jiné aplikace: nesmyslný parametr ji nesmí shodit
+        val inApp = try {
+            JSONObject(intent.getStringExtra(Navigator.EXTRA_PARAMS) ?: "{}").optString("q").trim()
+        } catch (error: org.json.JSONException) {
+            ""
+        }
         return inApp.ifEmpty { intent.getStringExtra(SearchManager.QUERY).orEmpty().trim() }
     }
 

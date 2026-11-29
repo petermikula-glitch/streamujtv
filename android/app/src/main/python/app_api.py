@@ -57,6 +57,8 @@ UPDATE_PAGE = "https://github.com/petermikula-glitch/streamujtv/releases/latest"
 UPDATE_ASSET = "https://github.com/petermikula-glitch/streamujtv/releases/download/app-v%s/MojeVidea-%s.apk"
 UPDATE_NOTES = "https://raw.githubusercontent.com/petermikula-glitch/streamujtv/app-v%s/android/RELEASE_NOTES.md"
 UPDATE_EVERY = 6 * 3600        # automatická kontrola nové verze nejvýš jednou za tuto dobu
+# Instalační soubor se bere jen z vydání tohoto repozitáře (jinou adresu aplikace k instalaci nenabídne).
+UPDATE_SOURCE = "https://github.com/petermikula-glitch/streamujtv/releases/download/"
 
 _STATE = {"dir": "", "progress": "", "busy": False}
 _DOWNLOADS_LOCK = threading.RLock()
@@ -2957,6 +2959,10 @@ def update_check(params):
     if best is None or _version(best[0]) <= _version(current):
         return {"available": False, "current": current}
     version, asset, release = best
+    if not settings.get("update_url") and not str(asset["browser_download_url"]).startswith(UPDATE_SOURCE):
+        # odpověď nabízí soubor odjinud než z vydání tohoto repozitáře: takovou aktualizaci nenabízet
+        _remember_error("aktualizace", "nečekaná adresa souboru: %s" % str(asset["browser_download_url"])[:120])
+        return {"available": False, "current": current}
     # GitHub u přílohy uvádí její otisk; aplikace si podle něj stažený soubor před instalací ověří
     digest = str(asset.get("digest") or "")
     return {"available": True, "current": current, "version": version, "url": asset["browser_download_url"],

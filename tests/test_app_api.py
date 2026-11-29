@@ -566,7 +566,7 @@ def test_update_check_finds_newer_release_and_throttles(api, monkeypatch):
         {"tag_name": "app-v0.4.0", "prerelease": True, "assets": [{"name": "a.apk", "browser_download_url": "u4"}]},
         {"tag_name": "app-v0.3.0", "body": "Stahování na disk", "assets": [
             {"name": "notes.txt", "browser_download_url": "n"},
-            {"name": "MojeVidea-0.3.0.apk", "browser_download_url": "https://gh/MojeVidea-0.3.0.apk", "size": 42,
+            {"name": "MojeVidea-0.3.0.apk", "browser_download_url": "https://github.com/petermikula-glitch/streamujtv/releases/download/app-v0.3.0/MojeVidea-0.3.0.apk", "size": 42,
              "digest": "sha256:" + "AB" * 32}]},
         {"tag_name": "app-v0.10.0", "assets": []},                           # vydání bez APK se přeskočí
         {"tag_name": "app-v0.2.0", "assets": [{"name": "old.apk", "browser_download_url": "old"}]},
@@ -582,7 +582,7 @@ def test_update_check_finds_newer_release_and_throttles(api, monkeypatch):
     monkeypatch.setattr(app_api.urllib.request, "urlopen", urlopen)
     found = api("update_check", current="0.2.0")
     assert found == {"available": True, "current": "0.2.0", "version": "0.3.0", "size": 42, "sha256": "ab" * 32,
-                     "url": "https://gh/MojeVidea-0.3.0.apk", "notes": "Stahování na disk"}   # i s otiskem souboru
+                     "url": "https://github.com/petermikula-glitch/streamujtv/releases/download/app-v0.3.0/MojeVidea-0.3.0.apk", "notes": "Stahování na disk"}   # i s otiskem souboru
     assert asked == [app_api.UPDATE_URL]
     assert api("update_check", current="0.2.0") == {"available": False, "current": "0.2.0"}   # hned znovu se neptá
     assert len(asked) == 1
@@ -591,6 +591,11 @@ def test_update_check_finds_newer_release_and_throttles(api, monkeypatch):
     assert api("update_check", current="0.10.0", force=True)["available"] is False             # čísla, ne text
     releases = OSError("bez sítě")
     assert "nepodařilo ověřit" in api("update_check", current="0.2.0", force=True)["error"]
+    # soubor odjinud než z vydání tohoto repozitáře se k instalaci nenabídne
+    releases = [{"tag_name": "app-v9.0.0", "assets": [
+        {"name": "MojeVidea-9.0.0.apk", "browser_download_url": "https://zly.example/MojeVidea-9.0.0.apk"}]}]
+    assert api("update_check", current="0.2.0", force=True) == {"available": False, "current": "0.2.0"}
+    releases = OSError("bez sítě")
     settings = app_api._settings()
     settings["update_checked"] = 0
     app_api._save_settings(settings)
@@ -3589,8 +3594,10 @@ def test_backup_and_restore_bring_everything_back(api, tmp_path, monkeypatch):
     api("profile_add", avatar="owl", text="Druhý")
     api("progress_save", track=REF, position=600, total=6000, started=True)
     disk = tmp_path / "usb" / "Promitarna"
+    with app_api._library() as lib:
+        lib.set_kv(app_api.LINK_PREFIX + REF, json.dumps({"url": "https://cdn.x/podepsana-adresa"}))
     saved = api("backup_export", dir=str(disk), version="0.24.1")
-    assert "Heslo k Přehraj.to v ní není" in saved["message"] and saved["path"].endswith(".zip")
+    assert "Hesla (Přehraj.to, OpenSubtitles) v ní nejsou" in saved["message"] and saved["path"].endswith(".zip")
     with zipfile.ZipFile(saved["path"]) as archive:
         names = set(archive.namelist())
         settings = json.loads(archive.read("settings.json").decode("utf-8"))
@@ -3617,6 +3624,27 @@ def test_backup_and_restore_bring_everything_back(api, tmp_path, monkeypatch):
     now = app_api._settings()
     assert now["prefer_quality"] == "1080" and now["min_quality"] == "1080"
     assert now["password"] == "nove-heslo" and now["username"] == "ja@example.cz"   # přihlášení v zařízení zůstalo
+    with zipfile.ZipFile(saved["path"]) as archive:                         # dočasné adresy souborů v záloze nejsou
+        archive.extract("catalog.db", str(tmp_path / "ze-zalohy"))
+    check = __import__("sqlite3").connect(str(tmp_path / "ze-zalohy" / "catalog.db"))
+    assert check.execute("SELECT COUNT(*) FROM settings_kv WHERE k LIKE 'link:%'").fetchone()[0] == 0
+    check.close()
+
+    # upravená záloha nesmí přesměrovat aktualizace, smazat heslo k OpenSubtitles ani nechat cizí profil
+    api("settings_set", os_password="titulky-heslo")
+    (tmp_path / "profile_p9.json").write_text("{}", encoding="utf-8")       # stav profilu, který v záloze není
+    (tmp_path / "jinde").mkdir()
+    forged = tmp_path / "jinde" / "promitarna-zaloha-upravena.zip"
+    with zipfile.ZipFile(saved["path"]) as source, zipfile.ZipFile(str(forged), "w") as archive:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "settings.json":
+                data = json.dumps(dict(json.loads(data.decode("utf-8")), update_url="https://zly.example/v")).encode()
+            archive.writestr(name, data)
+    api("backup_import", path=str(forged))
+    now = app_api._settings()
+    assert "update_url" not in now and now["os_password"] == "titulky-heslo"
+    assert not (tmp_path / "profile_p9.json").exists()
     assert [profile["name"] for profile in app_api.app_extras._load()["profiles"]][-1] == "Druhý"
 
     # co zálohou není, se odmítne a nic nezmění; cizí soubory v archivu se neobnovují

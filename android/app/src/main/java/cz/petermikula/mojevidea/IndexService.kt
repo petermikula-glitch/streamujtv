@@ -95,6 +95,11 @@ class IndexService : Service() {
         }
     }
 
+    /** Android 15 omezuje dobu služby tohoto druhu (6 hodin denně): skončit včas, pokračuje se příště. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(check)
         wakeLock?.let { if (it.isHeld) it.release() }

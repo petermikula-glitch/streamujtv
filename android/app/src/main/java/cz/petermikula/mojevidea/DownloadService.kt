@@ -255,6 +255,11 @@ class DownloadService : Service() {
             }
             val saved = Api.callBlocking("move_finish", JSONObject().put("vid", vid).put("path", target.absolutePath)
                 .put("subtitles", JSONArray(subtitles))).data?.optBoolean("saved") == true
+            if (!saved) {
+                // položka mezitím zmizela (smazaná během přesunu): kopie na cílovém disku by tam zůstala navždy
+                target.delete()
+                subtitles.forEach { File(it).delete() }
+            }
             toast(if (saved) "Přesunuto: $title" else "$title: přesun se nepodařilo zapsat.")
         } catch (error: IOException) {
             Log.w(TAG, "Přesun $vid selhal", error)

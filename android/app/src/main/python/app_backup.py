@@ -28,6 +28,7 @@ CATALOG = "catalog.db"
 # soubory s daty, které do zálohy patří (nastavení, oblíbené, profily a jejich uložený stav)
 FILES = re.compile(r"^(settings|favorites|profiles|profile_[A-Za-z0-9]+)\.json$")
 SECRET = ("password", "os_password")  # co se ze zálohy nastavení vynechává (hesla)
+LOCAL_ONLY = ("update_url", "update_checked")   # co se z obnovované zálohy nepřebírá (patří zařízení)
 LIMIT = 512 << 20                    # větší katalog v záloze není: taková záloha se neobnoví
 
 
@@ -53,6 +54,9 @@ def backup_export(params):
             destination = sqlite3.connect(copy)
             try:
                 lib.conn.backup(destination)
+                # dočasné adresy souborů (platí pár hodin, nesou podpis účtu) do zálohy nepatří
+                destination.execute("DELETE FROM settings_kv WHERE k LIKE ?", (api.LINK_PREFIX + "%",))
+                destination.commit()
             finally:
                 destination.close()
         manifest = {"app": "promitarna", "created": int(time.time()), "schema": db.SCHEMA_VERSION,
@@ -78,7 +82,8 @@ def backup_export(params):
         raise api.ApiError("Zálohu se nepodařilo zapsat – na disku možná není místo nebo se odpojil.")
     finally:
         _remove(copy)
-    return {"message": "Záloha je uložená: %s (%s).\n\nHeslo k Přehraj.to v ní není." % (
+    return {"message": "Záloha je uložená: %s (%s).\n\nHesla (Přehraj.to, OpenSubtitles) v ní nejsou; "
+                       "klíče TMDB a OpenSubtitles a přihlašovací e-mail ano – soubor nikomu nedávejte." % (
         os.path.basename(path), _size(os.path.getsize(path))), "path": path}
 
 
@@ -169,10 +174,22 @@ def backup_import(params):
             finally:
                 source.close()
             current = api._settings()
+            if "profiles.json" in files:
+                # uložený stav profilů, které v záloze nejsou, by jinak zdědil profil založený později
+                for name in os.listdir(api._path("")):
+                    if re.match(r"^profile_[A-Za-z0-9]+\.json$", name) and name not in files:
+                        _remove(api._path(name))
             for name, data in files.items():
                 if name == "settings.json":
                     if current.get("password"):    # přihlášení v zařízení zůstává
                         data = dict(data, username=current.get("username", ""), password=current["password"])
+                    if current.get("os_password") and not data.get("os_password"):
+                        # heslo k OpenSubtitles v záloze také není: zůstává to ze zařízení
+                        data = dict(data, os_password=current["os_password"])
+                    # Odkud se berou aktualizace, záloha neurčuje (soubor zálohy může kdokoli upravit):
+                    # platí to, co je v zařízení – běžně nic, tedy vydání na GitHubu.
+                    data = {key: value for key, value in data.items() if key not in LOCAL_ONLY}
+                    data.update({key: current[key] for key in LOCAL_ONLY if key in current})
                     api._save_settings(data)
                     continue
                 temporary = api._path(name + ".tmp")

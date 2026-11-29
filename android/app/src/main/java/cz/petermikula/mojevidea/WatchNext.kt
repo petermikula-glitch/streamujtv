@@ -83,12 +83,23 @@ class LinkActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val data = intent?.data
-        val call = data?.getQueryParameter("call").orEmpty()
+        val call = try {
+            data?.getQueryParameter("call").orEmpty()
+        } catch (error: UnsupportedOperationException) {
+            ""                                   // adresa bez parametrů (cizí odkaz)
+        }
         if (call == "play" || call == "ivys_play") {
-            val params = try {
+            // Odkaz smí poslat kterákoli aplikace: bere se z něj jen to, co do něj zapisuje řada
+            // „Pokračovat ve sledování“ – které video. Nic, co by měnilo uložený stav (volba verze,
+            // položka katalogu) nebo pouštělo cizí obsah.
+            val given = try {
                 JSONObject(data?.getQueryParameter("params") ?: "{}")
-            } catch (error: org.json.JSONException) {
+            } catch (error: Exception) {
                 JSONObject()
+            }
+            val params = JSONObject()
+            for (key in listOf("vid", "idec", "show")) {
+                if (given.has(key)) params.put(key, given.optString(key))
             }
             params.put("resume", true)  // „Pokračovat“: naváže bez ptaní
             startActivity(
