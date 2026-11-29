@@ -149,8 +149,8 @@ Rozkoukané se ukazuje i na domovské obrazovce televize v řadě „Pokračovat
 Na stránce titulu je tlačítko „Stáhnout na disk“; u karty je totéž v nabídce (podržení OK). \
 U seriálu jde stáhnout celá řada najednou.
 
-Dlaždice Stahování v Nástrojích ukazuje, co je stažené a co se právě stahuje. Na jejím konci jsou \
-karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“.
+Sekce Stažené v postranní nabídce ukazuje, co se právě stahuje, a stažené filmy a díly seriálů. \
+Pod nimi jsou karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“.
 
 Stažený soubor má při přehrání přednost: hraje z disku, hned a bez internetu.
 

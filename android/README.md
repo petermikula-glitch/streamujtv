@@ -128,7 +128,7 @@ z obrysových SVG udělá vektorové obrázky Androidu (`rect` a `circle` převe
 
 ## Sekce hlavní obrazovky
 
-Postranní nabídka má pět sekcí; každá je stránka s vlastními řadami (`home` v `app_api.py` vrací
+Postranní nabídka má šest sekcí; každá je stránka s vlastními řadami (`home` v `app_api.py` vrací
 `sections` → `rows` → karty, v aplikaci `MainFragment` a `SectionFragment`). Po spuštění se otevře
 první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak Objevuj):
 
@@ -146,11 +146,14 @@ první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak 
   aby hlavní obrazovka nečekala na síť (bez klíče TMDB chybí).
   Dlaždice Filmy a Seriály otevírají vlastní obrazovku (cíl typu `page`, akce `discover_home`,
   `PageActivity`): mřížka velkých dlaždic, tři vedle sebe (řady s příznakem `tiles`, další řada mřížky
-  nemá nadpis) – Objevuj filmy (8 dlaždic: Vše a Nově na Přehraj.to, Novinky, Populární, Nejlépe
-  hodnocené, Podle roku, Podle žánru, Československé) a Moje filmy (Stažené filmy, Hledat); u seriálů
-  obdobně. V sekci Objevuj je navíc dlaždice Všechny filmy a seriály.
+  nemá nadpis) – Objevuj filmy (9 dlaždic: Vše a Nově na Přehraj.to, Novinky, Populární, Nejlépe
+  hodnocené, Podle roku, Podle žánru, Československé, Hledat); u seriálů obdobně. V sekci Objevuj je
+  navíc dlaždice Všechny filmy a seriály.
+- **Stažené** (`_download_rows`) – co se právě stahuje, stažené filmy a díly seriálů (v řadě nejvýš
+  pár karet a karta Všechny) a řada Úložiště („Kam stahovat“, „Přesunout vše na jiný disk“). Dřív bylo
+  stahování na třech místech (Nástroje, složka Filmy, složka Seriály).
 - **iVysílání** – živé kanály, rozkoukané pořady, Moje pořady a kategorie; nic jiného.
-- **Nástroje** – návod, stahování, nastavení a přihlášení, jazyk a kvalita, profily, záloha a diagnostika.
+- **Nástroje** – návod, nastavení a přihlášení, jazyk a kvalita, profily, záloha a diagnostika.
   Co má cestu jinde nebo běží samo, tu dlaždici nemá: hledání (lupa je nahoře na každé obrazovce),
   synchronizace s účtem a doplnění hodnocení (běží po otevření aplikace; ručně řádek „Synchronizovat
   s účtem“ v Nastavení, který doplní i hodnocení, u kterých se to dřív nepovedlo).

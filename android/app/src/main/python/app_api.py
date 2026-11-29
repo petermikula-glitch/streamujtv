@@ -773,14 +773,15 @@ def home(params):
     """Hlavní obrazovka: sekce postranní nabídky, každá se svými řadami karet.
 
     ``{"sections": [{"id", "title", "rows": [{"title", "items"}]}], "start", "pending"}``. Sekce: Oblíbené
-    a Rozkoukané (filmy a seriály z Přehraj.to i z iVysílání pohromadě), Objevuj (složky Filmy a Seriály),
-    iVysílání a Nástroje. ``start`` je sekce, kterou aplikace po spuštění otevře: první, ve které něco je.
+    a Rozkoukané (filmy a seriály z Přehraj.to i z iVysílání pohromadě), Stažené, Objevuj (složky Filmy
+    a Seriály), iVysílání a Nástroje. ``start`` je sekce, kterou aplikace po spuštění otevře: první, ve které něco je.
     """
     settings = _settings()
     with _library() as lib:
         state = _state(lib)
         empty = not lib.count_videos(visible_only=True)
         own = {"favorites": _favorite_rows(lib, state), "progress": _progress_rows(lib, state),
+               "downloads": _download_rows(lib, state),
                "discover": _discover_rows(empty and not settings.get("username"))}
         # prázdná sekce má jen nápovědu: po spuštění se otevře první, ve které něco je
         filled = [name for name in ("favorites", "progress") if not own[name][0].get("hint")]
@@ -792,8 +793,6 @@ def home(params):
         # Hledání tu není: lupa je nahoře na každé obrazovce. Synchronizace s účtem je v Nastavení
         # (nová videa a chybějící hodnocení si aplikace doplňuje sama po otevření).
         app_guide.tile(),
-        _card("Stahování", _target("list", "downloads", {}, "Stahování"), _downloads_summary(state["downloads"]),
-              icon="download"),
         _card("Nastavení a přihlášení", _target("settings"), settings.get("username") or "Nepřihlášeno",
               icon="settings"),
         _card("Jazyk a kvalita přehrávání", _target("choices", "prefs_choices", {}),
@@ -811,6 +810,7 @@ def home(params):
     # "pending": ve frontě něco čeká – aplikace po startu znovu spustí službu stahování
     sections = [{"id": "favorites", "title": "Oblíbené", "icon": "section_favorites", "rows": own["favorites"]},
                 {"id": "progress", "title": "Rozkoukané", "icon": "section_progress", "rows": own["progress"]},
+                {"id": "downloads", "title": "Stažené", "icon": "section_downloads", "rows": own["downloads"]},
                 {"id": "discover", "title": "Objevuj", "icon": "section_discover", "rows": own["discover"]},
                 {"id": "ivysilani", "title": "iVysílání", "icon": "section_ivysilani", "rows": television},
                 {"id": "tools", "title": "Nástroje", "icon": "section_tools", "rows": tools}]
@@ -841,9 +841,9 @@ def _discover_rows(newcomer):
                   icon="login")]})
     rows += _tile_rows("Objevuj", [
         _card("Filmy", _target("page", "discover_home", {"kind": "movie"}, "Filmy"),
-              "Novinky, žánry, stažené a moje filmy", icon="movies"),
+              "Novinky, žánry, roky a česká tvorba", icon="movies"),
         _card("Seriály", _target("page", "discover_home", {"kind": "tv"}, "Seriály"),
-              "Novinky, žánry, stažené díly a moje seriály", icon="series"),
+              "Novinky, žánry, roky a česká tvorba", icon="series"),
     ] + ([app_index.everything_tile()] if _tmdb().enabled else []) + [
         _card("Hledat", _target("search"), "Film, seriál, herec nebo režisér", icon="search"),
     ])
@@ -875,25 +875,12 @@ def _tile_rows(title, tiles):
             for index in range(0, len(tiles), TILES_PER_ROW)]
 
 
-def _saved_count(lib, state, episodes):
-    """Kolik stažených videí jsou filmy / díly seriálů (hotové i rozpracované)."""
-    return len([entry for entry in state["downloads"].values()
-                if ((lib.find_video(entry.get("vid") or "") or {}).get("kind") == "episode") == episodes])
-
-
-def _counted(title, count):
-    return "%s (%d)" % (title, count) if count else title
-
-
 def _movie_rows(lib, state):
-    """Složka Filmy: mřížka dlaždic (objevování, stažené, hledání) a nově přidané filmy z účtu, jsou-li nějaké.
+    """Složka Filmy: mřížka dlaždic (objevování a hledání) a nově přidané filmy z účtu, jsou-li nějaké.
+    Stažené filmy jsou v sekci Stažené v postranní nabídce.
     Dlaždice „Filmy z mého účtu“ tu není (vlastník účet na nahrávání nepoužívá)."""
-    rows = _tile_rows("Objevuj filmy", app_discover.home_tiles("movie"))
-    rows += _tile_rows("Moje filmy", [
-        _card(_counted("Stažené filmy", _saved_count(lib, state, False)),
-              _target("list", "downloads", {"kind": "movie"}, "Stažené filmy"), "Hrají i bez internetu", icon="download"),
-        _card("Hledat", _target("search"), "Film, herec nebo režisér", icon="search"),
-    ])
+    rows = _tile_rows("Objevuj filmy", app_discover.home_tiles("movie") + [
+        _card("Hledat", _target("search"), "Film, herec nebo režisér", icon="search")])
     movies = lib.movies(order="added", limit=HOME_ROW)
     if movies:
         versions = lib.videos_grouped([m["key"] for m in movies if (m.get("video_count") or 1) > 1])
@@ -902,16 +889,40 @@ def _movie_rows(lib, state):
 
 
 def _show_rows(lib, state):
-    """Složka Seriály: mřížka dlaždic (objevování, stažené díly, hledání) a nově přidané seriály z účtu, jsou-li."""
-    rows = _tile_rows("Objevuj seriály", app_discover.home_tiles("tv"))
+    """Složka Seriály: mřížka dlaždic (objevování a hledání) a nově přidané seriály z účtu, jsou-li.
+    Stažené díly jsou v sekci Stažené v postranní nabídce."""
+    rows = _tile_rows("Objevuj seriály", app_discover.home_tiles("tv") + [
+        _card("Hledat", _target("search"), "Seriál, herec nebo režisér", icon="search")])
     shows = lib.shows(order="added", limit=HOME_ROW)
-    rows += _tile_rows("Moje seriály", [
-        _card(_counted("Stažené díly", _saved_count(lib, state, True)),
-              _target("list", "downloads", {"kind": "episode"}, "Stažené díly"), "Hrají i bez internetu", icon="download"),
-        _card("Hledat", _target("search"), "Seriál, herec nebo režisér", icon="search"),
-    ])
     if shows:
         rows.append({"title": "Nově přidané z účtu", "items": [_show_card(meta, state) for meta in shows]})
+    return rows
+
+
+def _download_rows(lib, state):
+    """Sekce Stažené: co se právě stahuje, stažené filmy a díly seriálů (hrají i bez internetu) a správa
+    úložiště. Dřív bylo stahování na třech místech (Nástroje, složka Filmy, složka Seriály)."""
+    rows = []
+    waiting = _download_cards(lib, state, done=False)
+    if waiting:
+        rows.append({"title": "Stahuje se", "items": waiting})
+    for episodes, name, title in ((False, "Filmy", "Stažené filmy"), (True, "Seriály", "Stažené díly")):
+        cards = _download_cards(lib, state, episodes=episodes, done=True)
+        if len(cards) > HOME_ROW:
+            cards = cards[:HOME_ROW] + [_card("Všechny", _target(
+                "list", "downloads", {"kind": "episode" if episodes else "movie"}, title),
+                "%d položek" % len(cards), icon="download")]
+        if cards:
+            rows.append({"title": name, "items": cards})
+    if not rows:
+        rows.append({"title": "Stažené", "hint": True, "items": _hint(
+            "Zatím nic staženého", "Podržte OK na filmu nebo dílu a zvolte Stáhnout na disk", "download",
+            _target("list", "downloads", {}, "Stahování"))})
+    storage = [_card("Kam stahovat", _target("storage"), "Vybrat disk pro nová stahování", icon="settings")]
+    if any(entry.get("state") == "done" for entry in state["downloads"].values()):
+        storage.append(_card("Přesunout vše na jiný disk", _target("move", "download_move", {"all": True}),
+                             "Všechny stažené soubory", icon="download"))
+    rows.append({"title": "Úložiště", "items": storage})
     return rows
 
 
@@ -2605,13 +2616,17 @@ def _download_poster(lib, vid, video):
     return ""
 
 
-def _download_cards(lib, state, limit=None, episodes=None):
-    """Karty stažených videí s plakáty; ``episodes`` True/False vybere jen díly seriálů / jen filmy."""
+def _download_cards(lib, state, limit=None, episodes=None, done=None):
+    """Karty stažených videí s plakáty; ``episodes`` True/False vybere jen díly seriálů / jen filmy,
+    ``done`` True/False jen hotové / jen ty, které se teprve stahují (fronta, chyba, přesun)."""
     cards, posters = [], {}
     items = sorted(state["downloads"].values(), key=lambda entry: -(entry.get("added") or 0))
     videos = {entry.get("vid"): lib.find_video(entry.get("vid") or "") for entry in items}
     if episodes is not None:
         items = [entry for entry in items if ((videos.get(entry.get("vid")) or {}).get("kind") == "episode") == episodes]
+    if done is not None:
+        items = [entry for entry in items
+                 if (entry.get("state") == "done" and not entry.get("move_to")) == done]
     for entry in items[:limit] if limit else items:
         vid = entry.get("vid") or ""
         total = entry.get("total") or 0
