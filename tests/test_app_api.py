@@ -4943,3 +4943,40 @@ def test_episode_file_of_a_very_different_length_is_taken_only_when_nothing_else
     assert api("discover_episode_play", season=1, episode=4, **show)["track"] == only_clip["id"]   # jiný není
     picked = api("play", vid=whole["id"], web_result=whole, choice="tv:77:1:1")                  # ručně vybraná platí
     assert api("discover_episode_play", season=1, episode=1, **show)["track"] == picked["track"]
+
+
+def test_new_episode_of_a_favourite_series_is_announced_once_it_is_on_prehrajto(api, monkeypatch):
+    # Oblíbený seriál: když vyjde nový díl a objeví se na Přehraj.to, aplikace to oznámí, kartě dá štítek
+    # a rozkoukaný seriál vrátí do Rozkoukaných. Staré díly ani díl, který už uživatel viděl, neohlašuje.
+    discover = app_api.app_discover
+    latest = {"season_number": 1, "episode_number": 2, "name": "Druhý", "air_date": "2026-11-01"}
+    detail = {"id": 77, "name": "Archa", "seasons": [{"season_number": 1, "name": "1. řada"}],
+              "last_episode_to_air": latest}
+    files = {"Archa S01E0%d" % n: [_web(90 + n, "Archa S01E0%d CZ" % n, 1200)] for n in (1, 2)}
+    show = _series(api, monkeypatch, (1, 2, 3), files=files)
+    _fake_tmdb(monkeypatch, {"/tv/77": detail, "/tv/77/season/1": {"episodes": [
+        {"episode_number": n, "name": "Díl %d" % n} for n in (1, 2, 3)]}})
+    api("favorite_toggle", **discover.tmdb_favorite("tv", 77, "Archa", 1996, "", ""))
+    for number in (1, 2):                                                    # oba díly dokoukané
+        played = api("discover_episode_play", season=1, episode=number, **show)
+        api("progress_save", track=played["track"], position=1200, total=1200, ended=True)
+    assert api("favorites_check", force=True) == {"found": []}               # poprvé: jen si zapamatuje, kde seriál je
+    assert next(iter(discover.load_favorites().values()))["ep_known"] == [1, 2]
+
+    latest.update(episode_number=3, name="Třetí")                            # vyšel díl 1×03, na Přehraj.to ještě není
+    with app_api._library() as lib:
+        lib.cache_clear("tmdb:")                                             # (údaje o seriálu si aplikace drží den)
+    assert api("favorites_check", force=True) == {"found": []}
+    assert next(iter(discover.load_favorites().values()))["ep_known"] == [1, 2]   # hlídá se dál
+    with app_api._library() as lib:                                          # (seriál mezitím zmizel z Rozkoukaných)
+        lib.set_kv(discover.RECENT_SERIES, "[]")
+    files["Archa S01E03"] = [_web(93, "Archa S01E03 CZ", 1200)]              # … a teď už je
+    answer = api("favorites_check", force=True)
+    assert answer["heading"] == "Nový díl oblíbeného seriálu"
+    assert [(item["title"], item["detail"]) for item in answer["found"]] == [("Archa", "nový díl 1×03 · Třetí")]
+    assert answer["found"][0]["target"]["type"] == "title" and answer["found"][0]["target"]["params"]["id"] == 77
+    card = _section(api, "favorites")["Seriály"][0]
+    assert card["subtitle"].startswith("Nový díl 1×03")                      # štítek na kartě v Oblíbených
+    row = _section(api, "progress")["Seriály"]                               # a seriál je zpátky v Rozkoukaných
+    assert [(item["title"], item["subtitle"]) for item in row] == [("Archa", "Další díl po 1×02")]
+    assert api("favorites_check", force=True) == {"found": []}               # podruhé už se neohlašuje

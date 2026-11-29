@@ -397,7 +397,10 @@ class MainFragment : BrowseSupportFragment(), RowsHost {
                 listOf(item.optString("title"), item.optString("detail")).filter { it.isNotEmpty() }.joinToString(" – ")
             }
             android.app.AlertDialog.Builder(activity)
-                .setTitle(if (items.size == 1) "Oblíbený film je nově na Přehraj.to" else "Oblíbené filmy jsou nově na Přehraj.to")
+                // nadpis říká logika (film nově na Přehraj.to, nový díl seriálu, obojí)
+                .setTitle(check.data?.optString("heading").orEmpty().ifEmpty {
+                    if (items.size == 1) "Oblíbený film je nově na Přehraj.to" else "Oblíbené filmy jsou nově na Přehraj.to"
+                })
                 .setMessage(text)
                 .setPositiveButton("Otevřít") { _, _ ->
                     Navigator.open(activity, Target.from(items[0].optJSONObject("target")), items[0].optString("title")) { load() }

@@ -205,6 +205,19 @@ class Tmdb(object):
         return people[:limit]
 
     @_shaped
+    def latest_episode(self, tmdb_id):
+        """Naposledy odvysílaný díl seriálu: ``{"season", "episode", "title", "date"}``, nebo ``None``,
+        když ho TMDB neuvádí (stejný dotaz jako ``seasons``)."""
+        last = self._get("/tv/%d" % int(tmdb_id)).get("last_episode_to_air")
+        if not isinstance(last, dict):
+            return None
+        season, episode = last.get("season_number"), last.get("episode_number")
+        if not isinstance(season, int) or not isinstance(episode, int) or season <= 0 or episode <= 0:
+            return None
+        return {"season": season, "episode": episode, "title": last.get("name") or "",
+                "date": last.get("air_date") or ""}
+
+    @_shaped
     def seasons(self, tmdb_id):
         """Řady seriálu bez speciálů: [{"number", "title", "episodes", "poster"}]."""
         data = self._get("/tv/%d" % int(tmdb_id))

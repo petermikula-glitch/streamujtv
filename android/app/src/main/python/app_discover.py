@@ -75,6 +75,7 @@ _CHECK_LOCK = threading.Lock()   # ověřování běží nejvýš jedno (řady h
 CHECK_BATCH = 20                 # kolik titulů ověří jedno „Ověřit dostupnost“
 FAVORITES_EVERY = 3 * 3600       # hlídání oblíbených nejvýš jednou za tuto dobu
 FAVORITES_BATCH = 6              # a nejvýš tolika titulů najednou
+SERIES_BATCH = 4                 # tolik oblíbených seriálů se najednou zeptá na nový díl
 SEASON_DOWNLOAD_MAX = 40         # nejvýš tolik dílů při stažení celé řady
 # seriálové žánry TMDB bez vlastní ilustrace: nejbližší filmová, nebo dlaždice z iVysílání
 GENRE_ART = {10759: "genre_28", 10765: "genre_878", 10768: "genre_10752", 10762: "kids", 10763: "news",
@@ -187,7 +188,9 @@ def _note_favorite(fid, versions, prefs):
 def favorites_check(params):
     """Hlídání oblíbených filmů: objevila se na Přehraj.to verze v preferovaném jazyce a kvalitě?
 
-    ``{"found": [{"title", "detail", "target"}]}`` – tituly, u kterých taková verze minule nebyla a teď je.
+    ``{"found": [{"title", "detail", "target"}], "heading"}`` – tituly, u kterých taková verze minule
+    nebyla a teď je, a oblíbené seriály, kterým vyšel nový díl (``_new_episodes``); ``heading`` je nadpis
+    oznámení (jen když je co oznámit).
     Aplikace se ptá po startu a pak průběžně; logika hledá nejvýš jednou za FAVORITES_EVERY a jen pár
     titulů najednou (jedno hledání na film). Titul, který se ještě neověřoval, se jen zapamatuje –
     upozornění patří až změně. Nalezený titul má na kartě štítek „Nově“, dokud ho uživatel neotevře.
@@ -238,7 +241,79 @@ def favorites_check(params):
         if "minimum" not in own["own"]:   # seznam dostupných titulů se řídí nastavením aplikace
             _remember_availability("movie", entry["tmdb_id"], len(good), year=int(entry.get("year") or 0),
                                    extra=_summary(good))
-    return {"found": found}
+    episodes = _new_episodes(state, now)
+    if not found and not episodes:
+        return {"found": []}
+    # nadpis oznámení: film nově na Přehraj.to, nový díl seriálu, nebo obojí
+    heading = ("Nový díl oblíbeného seriálu" if len(episodes) == 1 else "Nové díly oblíbených seriálů") \
+        if not found else "Novinky u oblíbených" if episodes else \
+        "Oblíbený film je nově na Přehraj.to" if len(found) == 1 else "Oblíbené filmy jsou nově na Přehraj.to"
+    return {"found": found + episodes, "heading": heading}
+
+
+def _new_episodes(state, now):
+    """Hlídání oblíbených seriálů: vyšel nový díl a už je na Přehraj.to? ``[{"title", "detail", "target"}]``.
+
+    U každého seriálu si aplikace pamatuje díl, o kterém už ví (``ep_known``, poprvé ten právě nejnovější
+    – staré díly se neohlašují). Když TMDB uvede novější, hledá ho na Přehraj.to (jedno hledání), dokud
+    ho nenajde; pak ho ohlásí, kartě v Oblíbených dá štítek „Nově“ a seriál, který už uživatel sledoval,
+    vrátí do Rozkoukaných (pokračuje se dalším dílem). Díl, který už uživatel viděl, se neohlašuje."""
+    series = sorted((entry for entry in load_favorites().values()
+                     if not entry.get("key") and entry.get("kind") == "tv" and entry.get("tmdb_id")),
+                    key=lambda entry: entry.get("ep_checked") or 0)[:SERIES_BATCH]
+    found = []
+    client = api._tmdb()
+    if not client.enabled:
+        return found
+    for entry in series:
+        tmdb_id = int(entry["tmdb_id"])
+        try:
+            latest = client.latest_episode(tmdb_id)
+        except TmdbError:
+            continue
+        update = {"ep_checked": now}
+        announce = None
+        known = entry.get("ep_known")
+        place = [latest["season"], latest["episode"]] if latest else None
+        if place and not known:
+            update["ep_known"] = place                 # poprvé: odteď se hlídají až novější díly
+        elif place and place > list(known):
+            with api._library() as lib:
+                own = api._title_state(lib, state, "tv:%s" % tmdb_id)
+                history = series_history(lib, "tv:%s" % tmdb_id, state)
+            seen = history.get(tuple(place)) or {}
+            if seen.get("watched") or seen.get("resume"):
+                update["ep_known"] = place             # už ho viděl (nebo právě sleduje): není co hlásit
+            else:
+                choice = "tv:%s:%d:%d" % (tmdb_id, place[0], place[1])
+                try:
+                    versions = _episode_versions([entry.get("title") or "", entry.get("orig") or ""], tuple(place),
+                                                 own, choice, pages=1)
+                except api.ApiError:
+                    break                              # hledání teď nejde; zkusí se příště
+                if versions:
+                    update["ep_known"] = place
+                    announce = (place, bool(history))
+        with _LOCK:
+            items = load_favorites()
+            current = items.get(entry["id"])
+            if current is None:
+                continue
+            current.update(update)
+            if announce:
+                label = "%d×%02d" % tuple(announce[0])
+                detail = " · ".join(part for part in ("nový díl " + label, latest.get("title") or "") if part)
+                current.update(fresh=True, fresh_note="Nový díl " + label)
+                card = _title_card("tv", tmdb_id, current.get("title") or "", current.get("year") or 0,
+                                   current.get("poster") or "", current.get("orig") or "", state, favorite=current)
+                found.append({"title": current.get("title") or "", "detail": detail, "target": card["target"]})
+            _save_favorites(items)
+        if announce and announce[1]:
+            # rozkoukaný (nebo už dokoukaný) seriál: karta v Rozkoukaných nabídne další díl
+            with api._library() as lib:
+                recent = [item for item in _recent_series(lib) if str(item) != str(tmdb_id)]
+                lib.set_kv(RECENT_SERIES, json.dumps(([tmdb_id] + recent)[:10]))
+    return found
 
 
 def favorite_cards(lib, state, limit=None, kind=None):

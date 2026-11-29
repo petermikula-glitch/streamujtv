@@ -1373,4 +1373,15 @@ window.addEventListener("pagehide", () => {
   if (downloads.ok && downloads.data.pending) local("downloads");
   // nová verze programu: nabídnout chvíli po spuštění (ne přes jiné otevřené okno)
   setTimeout(() => { if (!dialogs.length) checkUpdate(false); }, 4000);
+  // oblíbené: film nově na Přehraj.to nebo nový díl seriálu (jako na televizi; logika se ptá jen občas)
+  setTimeout(async () => {
+    const check = await api("favorites_check");
+    const found = check.ok ? check.data.found || [] : [];
+    if (!found.length || dialogs.length) return;
+    dialog({title: check.data.heading || "Novinky u oblíbených",
+            message: found.map((item) => [item.title, item.detail].filter(Boolean).join(" – ")).join("\n"),
+            buttons: [{label: "Otevřít", primary: true, action: () => openTarget(found[0].target, found[0].title)},
+                      {label: "Později"}]});
+    loadHome();
+  }, 9000);
 })();
