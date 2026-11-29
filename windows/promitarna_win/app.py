@@ -29,7 +29,10 @@ def window_open(backend, now=None):
     """Běží ještě okno v prohlížeči? Ne po ``quit``, po ohlášeném zavření (bez nové zprávy do
     ``CLOSE_GRACE``) ani po ``ALIVE_TIMEOUT`` bez zprávy."""
     now = now or time.time()
-    if backend.quit.is_set() or now - backend.alive >= ALIVE_TIMEOUT:
+    # Při přehrávání je okno prohlížeče schované za přehrávačem a prohlížeč mu zprávy zpomaluje:
+    # dokud film hraje, mlčení okna neznamená, že je zavřené (zavření se hlásí zvlášť, viz ``closed``).
+    playing = backend.player is not None and bool(backend.player.status().get("playing"))
+    if backend.quit.is_set() or (now - backend.alive >= ALIVE_TIMEOUT and not playing):
         return False
     return not (backend.closed and backend.alive <= backend.closed and now - backend.closed >= CLOSE_GRACE)
 

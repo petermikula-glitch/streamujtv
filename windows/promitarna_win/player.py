@@ -93,8 +93,15 @@ def build_args(mpv, stream, position, audio=None, ipc="", style=None, input_conf
             args.remove("--audio-spdif=ac3,eac3,dts,dts-hd,truehd")   # zvuk musí zpracovat přehrávač
     if ipc:
         args.append("--input-ipc-server=%s" % ipc)
-    args.append(stream["url"])
+    # „--“ ukončuje volby: adresa se nikdy nevyloží jako volba mpv (kdyby začínala pomlčkami)
+    args += ["--", stream["url"]]
     return args
+
+
+def playable(url):
+    """Smí se adresa předat přehrávači? Jen http(s) adresa, nebo existující soubor na disku (stažené video)."""
+    url = str(url or "")
+    return url.startswith(("http://", "https://")) or (not url.startswith("-") and os.path.isfile(url))
 
 
 FAILURE_WORDS = ("error", "failed", "fail", "cannot", "unable", "forbidden", "denied", "not found", "403", "404")
@@ -133,9 +140,10 @@ class _Ipc(object):
         self._next = 100
         self._waiting = {}       # request_id → [Event, odpověď]
 
-    def connect(self, timeout=10.0):
+    def connect(self, timeout=30.0, alive=None):
+        """Připojí se k mpv; čeká nejdéle ``timeout`` a jen dokud přehrávač běží (``alive()``)."""
         deadline = time.time() + timeout
-        while time.time() < deadline:
+        while time.time() < deadline and (alive is None or alive()):
             try:
                 if sys.platform == "win32":
                     self._stream = open(self.path, "r+b", buffering=0)
@@ -212,6 +220,8 @@ class Player(object):
         self.conf_dir = conf_dir         # kam se zapíše input.conf s klávesou panelu
         self.lock = threading.Lock()
         self.process = None
+        self.starting = threading.Lock()   # dvě spuštění těsně po sobě nesmějí nechat běžet dva přehrávače
+        self.stopped = None          # přehrávání, které ukončila aplikace (ne chyba přehrávače)
         self.skipped = None          # přehrávání ukončené tlačítkem „Další díl“: počítá se jako dokoukané
         self.ipc = None
         self.log_file = ""
@@ -240,6 +250,12 @@ class Player(object):
 
     def start(self, stream, position=0.0, audio=None, style=None):
         """Spustí přehrávání; vrací hned (mpv běží ve vlastním okně)."""
+        if not playable(stream.get("url")):
+            raise RuntimeError("Tuto adresu přehrávač neotevře.")
+        with self.starting:
+            return self._start(stream, position, audio, style)
+
+    def _start(self, stream, position, audio, style):
         self.stop()
         name = "promitarna-mpv-%d-%d" % (os.getpid(), int(time.time() * 1000) % 100000)
         ipc = r"\\.\pipe\%s" % name if sys.platform == "win32" else os.path.join(
@@ -270,6 +286,8 @@ class Player(object):
     def stop(self):
         with self.lock:
             process = self.process
+            if process and process.poll() is None:
+                self.stopped = process     # konec z vůle aplikace: není to chyba přehrávače
         if process and process.poll() is None:
             try:
                 process.terminate()
@@ -355,7 +373,7 @@ class Player(object):
 
     def _watch(self, process, path, stream):
         ipc = _Ipc(path)
-        if ipc.connect():
+        if ipc.connect(alive=lambda: process.poll() is None):
             self.ipc = ipc
             reader = threading.Thread(target=ipc.listen, name="mpv-ipc")
             reader.daemon = True
@@ -371,8 +389,12 @@ class Player(object):
         ended = ipc.eof or (ipc.duration > 0 and ipc.duration - ipc.time <= ENDED_WITHIN) or \
             (self.skipped is process and ipc.duration > 0)
         self._save(stream, ipc, ended=ended)
-        # video se vůbec nerozběhlo (žádná délka): důvod ze záznamu mpv pro okno a Diagnostiku
-        error = "" if ended or ipc.duration > 0 else failure(self.log_file, process.returncode)
+        # Video se vůbec nerozběhlo (žádná délka) a přehrávač skončil chybou: důvod ze záznamu mpv pro
+        # okno a Diagnostiku. Když přehrávač zavřel uživatel (kód 0) nebo aplikace, chyba to není –
+        # jinak by se verze označila jako nepřehratelná a pustila by se jiná.
+        broken = not ended and ipc.duration <= 0 and process.returncode not in (0, None) \
+            and self.stopped is not process
+        error = failure(self.log_file, process.returncode) if broken else ""
         with self.lock:
             if self.process is process:      # mezitím se nespustilo jiné přehrávání (nový výstup zvuku…)
                 self.state.update(playing=False, ended=ended, finished=True, position=ipc.time, error=error)

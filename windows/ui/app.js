@@ -95,6 +95,7 @@ function dialog(spec) {
     if (event.key === "Enter") { event.preventDefault(); buttons.querySelector(".primary, button").click(); }
   });
   overlay.innerHTML = "";
+  dialogs.length = 0;                  // starší okno právě zmizelo: nesmí zůstat v seznamu otevřených
   overlay.append(box);
   overlay.hidden = false;
   dialogs.push(box);
@@ -192,6 +193,17 @@ function setCrumbs() {
     homeStale = false;
     loadHome();
   }
+}
+
+// Je obrazovka pořád ta, na kterou se uživatel dívá? Po čekání na odpověď se mohl vrátit zpět nebo
+// otevřít něco jiného – pozdní odpověď pak nesmí překreslit ani zavřít cizí obrazovku.
+const onTop = (screen) => stack[stack.length - 1] === screen;
+
+// Zavře obrazovku, ať je v zásobníku kdekoli (jen ji, ne tu nad ní).
+function drop(screen) {
+  const index = stack.lastIndexOf(screen);
+  if (index >= 0) stack.splice(index, 1);
+  return index >= 0;
 }
 
 function show(screen) {
@@ -483,6 +495,7 @@ function renderHome(keepFocus) {
 async function renderList(screen) {
   busy();
   const answer = await api(screen.call, screen.params);
+  if (!onTop(screen)) return;                 // mezitím je vidět jiná obrazovka
   const box = $("#screen");
   box.innerHTML = "";
   if (!answer.ok) { box.append(el("div", "empty", answer.error)); return; }
@@ -543,6 +556,7 @@ async function showFilters(target, screen) {
 async function renderPage(screen) {
   busy();
   const answer = await api(screen.call, screen.params);
+  if (!onTop(screen)) return;
   const box = $("#screen");
   box.innerHTML = "";
   if (!answer.ok) { box.append(el("div", "empty", answer.error)); return; }
@@ -554,6 +568,7 @@ async function renderPage(screen) {
 async function renderTitle(screen) {
   if (!screen.loaded) busy();
   const answer = await api(screen.call, screen.params);
+  if (!onTop(screen)) return;
   const box = $("#screen");
   box.innerHTML = "";
   if (!answer.ok) { box.append(el("div", "empty", answer.error)); return; }
@@ -731,8 +746,17 @@ async function renderDiagnostics(screen) {
 
 const ASK_RESUME_AFTER = 60;
 
-async function play(target, title) {
-  const answer = await api(target.call, target.params);
+let starting = false;     // přehrávání se právě připravuje: druhé klepnutí nesmí pustit druhý přehrávač
+
+async function play(target, title, tried) {
+  if (starting) return;
+  starting = true;
+  let answer;
+  try {
+    answer = await api(target.call, target.params);
+  } finally {
+    starting = false;
+  }
   if (!answer.ok) { info(title || "Přehrávání", answer.error); return; }
   const stream = answer.data;
   if (stream.official || stream.drm) {
@@ -741,7 +765,7 @@ async function play(target, title) {
   }
   const params = target.params || {};
   const position = stream.position || 0;
-  const start = (from) => startPlayer(stream, from, title);
+  const start = (from) => startPlayer(stream, from, title, tried);
   if (position >= ASK_RESUME_AFTER && !params.resume && !params.fresh && !stream.live) {
     const clock = (seconds) => new Date(seconds * 1000).toISOString().substr(seconds >= 3600 ? 11 : 14, seconds >= 3600 ? 8 : 5);
     dialog({title: stream.title, buttons: [{label: "Zpět"}], items: [
@@ -750,10 +774,20 @@ async function play(target, title) {
   } else start(position);
 }
 
-async function startPlayer(stream, position, title) {
-  const started = await local("play", {stream, position});
+async function startPlayer(stream, position, title, tried) {
+  if (starting) return;
+  starting = true;
+  let started;
+  try {
+    started = await local("play", {stream, position});
+  } finally {
+    starting = false;
+  }
   if (!started.ok) { info("Přehrávač", started.error); return; }
-  show({kind: "playing", title: stream.title || title, stream, since: Date.now()});
+  // jedna obrazovka přehrávání: stará (předchozí díl, jiná verze) se nahradí
+  for (const old of stack.filter((screen) => screen.kind === "playing")) { old.replaced = true; drop(old); }
+  // ``tried``: verze téhož titulu, které se už nepodařilo přehrát (ať se nezkoušejí dokola)
+  show({kind: "playing", title: stream.title || title, stream, since: Date.now(), tried: tried || []});
 }
 
 // Obrazovka během přehrávání = panel se zvukem a titulky. mpv hraje přes celou obrazovku; klávesou M
@@ -788,9 +822,11 @@ function renderPlaying(screen) {
   screen.menu = screen.menu || 0;
   screen.options = options;
   fillOptions(screen);
+  const round = screen.round = (screen.round || 0) + 1;   // jen jedno sledování přehrávače na obrazovku
   const poll = async () => {
-    if (stack[stack.length - 1] !== screen) return;
+    if (!onTop(screen) || screen.replaced || screen.round !== round) return;
     const status = await local("player");
+    if (screen.replaced || screen.round !== round) return;
     const state = (status.ok && status.data) || {};
     if (screen.restarting) { setTimeout(poll, 1500); return; }
     if (state.playing === false) { afterPlayback(screen, state); return; }
@@ -913,9 +949,13 @@ async function offerNextEpisode(screen, actions) {
   const button = el("button", "f btn", "Další díl ▶");
   button.title = next.subtitle || "";
   button.onclick = async () => {
+    if (screen.replaced || screen.restarting) return;
     screen.restarting = true;            // konec přehrávání teď neznamená návrat do aplikace
+    screen.replaced = true;
     await local("player_finish");        // tento díl se počítá jako zhlédnutý
-    stack.pop();
+    drop(screen);
+    setCrumbs();
+    render(true);                        // kdyby se další díl nepustil, nezůstane tu mrtvý panel
     openTarget(next.target, next.subtitle || next.title);
   };
   actions.append(button);
@@ -930,16 +970,20 @@ function confirmWrong(screen) {
 }
 
 async function playWrong(screen) {
+  if (screen.replaced || screen.restarting) return;
   screen.restarting = true;            // zavření přehrávače teď není konec sledování
+  screen.replaced = true;
   await local("player_stop");
   const other = await api("play_wrong", {track: screen.stream.track, choice: screen.stream.choice});
-  stack.pop();
+  const visible = onTop(screen);       // uživatel mezitím neodešel jinam
+  drop(screen);
+  setCrumbs();
+  render(true);
   if (!other.ok) {
-    setCrumbs();
-    render(true);
     info(screen.title || "Přehrávání", other.error || "Jiná verze na Přehraj.to není.");
     return;
   }
+  if (!visible) return;
   toast("Pouštím jinou verzi: " + (other.data.switched || ""));
   return startPlayer(other.data, 0, screen.title);
 }
@@ -948,37 +992,42 @@ async function playWrong(screen) {
 async function restartPlayer(screen) {
   screen.restarting = true;
   const now = await local("player_tracks");
-  const position = (now.ok && now.data && now.data.position) || 0;
+  const status = await local("player");
+  // pozice z přehrávače; kdyby zrovna neodpověděl, poslední známá (ne začátek filmu)
+  const position = (now.ok && now.data && now.data.position) || (status.ok && status.data && status.data.position) || 0;
   await local("play", {stream: screen.stream, position});
+  screen.menu = 0;                     // nový přehrávač počítá stisky klávesy M znovu od nuly
   screen.since = Date.now();
   screen.tracksSeen = false;
   setTimeout(() => { screen.restarting = false; }, 3000);
 }
 
 async function afterPlayback(screen, state) {
-  const quick = Date.now() - screen.since < 20000 && !state.ended && (state.position || 0) < 5;
-  if (quick && state.error && !state.choice) {
-    // video se nerozběhlo a jinou verzi zkusit nejde (iVysílání, vlastní soubor): ukázat proč
-    stack.pop();
-    setCrumbs();
-    render(true);
+  if (screen.replaced || screen.finished) return;   // mezitím hraje něco jiného, nebo už se konec zpracoval
+  screen.finished = true;
+  // ``state.error`` je jen tehdy, když přehrávač video vůbec neotevřel a skončil chybou – ne když ho
+  // uživatel hned zavřel. Jen pak se verze bere jako nepřehratelná.
+  const failed = !!state.error && !state.ended;
+  const showError = () => {
     api("log_error", {where: "přehrávač mpv", text: state.error});
     info(screen.title || "Přehrávání", "Video se nepodařilo přehrát.\n\nPřehrávač hlásí:\n" + state.error +
       "\n\n(Uloženo i v Nástroje → Diagnostika.)");
-    return;
-  }
-  if (quick && state.choice && state.track) {
-    // video se hned zavřelo: verze nejspíš nejde přehrát – zkusit jinou (jako na televizi)
-    const other = await api("play_other", {track: state.track, choice: state.choice, tried: []});
-    if (other.ok) {
+  };
+  if (failed && state.choice && state.track) {
+    // verze nejde přehrát: zkusit jinou (jako na televizi), nejvýš dvakrát – pak ukázat proč
+    const tried = screen.tried || [];
+    const other = tried.length < 2
+      ? await api("play_other", {track: state.track, choice: state.choice, tried}) : {ok: false};
+    if (screen.replaced) return;
+    if (other.ok && onTop(screen)) {
       toast("Verzi se nepodařilo přehrát – pouštím jinou: " + (other.data.switched || ""));
-      stack.pop();
-      return startPlayer(other.data, other.data.position || 0, screen.title);
+      return startPlayer(other.data, other.data.position || 0, screen.title, tried.concat([state.track]));
     }
   }
-  stack.pop();
+  drop(screen);
   setCrumbs();
   render(true);
+  if (failed) { showError(); loadHome(); return; }
   if (!state.ended) { loadHome(); return; }
   const next = await api("play_next", {track: state.track, choice: state.choice});
   loadHome();

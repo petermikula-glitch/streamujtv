@@ -4,7 +4,10 @@
 - ``POST /api/<akce>``: logika aplikace – ``app_api.call(akce, parametry)``, stejně jako na televizi,
 - ``POST /local/<akce>``: co je jen ve Windows – přehrávač mpv, otevření odkazu, stahování, konec.
 
-Klíč (``token``) brání tomu, aby se na server dostala jiná stránka otevřená v prohlížeči.
+Klíč (``token``) brání tomu, aby se na server dostala jiná stránka otevřená v prohlížeči nebo jiný
+program v počítači: bez něj server nevydá úvodní stránku (jediné místo, kde klíč je) ani nic nevykoná.
+Požadavek musí přijít na adresu 127.0.0.1 / localhost (hlavička ``Host``) – cizí stránka, která by si
+na tento server nechala přeložit vlastní doménu, se tak nedostane ani k souborům rozhraní.
 """
 
 import json
@@ -117,23 +120,38 @@ def make_handler(backend):
             self.end_headers()
             self.wfile.write(data)
 
+        def _local(self):
+            """Požadavek mířil na tento počítač (ne na cizí doménu přeloženou na 127.0.0.1)."""
+            host = (self.headers.get("Host") or "").strip().lower()
+            port = self.server.server_address[1]
+            return host in ("127.0.0.1:%d" % port, "localhost:%d" % port)
+
         def _authorized(self):
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             return self.headers.get("X-Token") == backend.token or query.get("t", [""])[0] == backend.token
 
         def do_GET(self):
+            if not self._local():
+                return self._send(403, "Přístup odepřen.", "text/plain; charset=utf-8")
             path = urllib.parse.unquote(urllib.parse.urlparse(self.path).path)
             if path in ("/", "/index.html"):
-                if not self._authorized():
-                    return self._send(403, "Přístup odepřen.", "text/plain; charset=utf-8")
                 path = "/ui/index.html"
             if not path.startswith("/ui/"):
                 return self._send(404, "Nenalezeno.", "text/plain; charset=utf-8")
             relative = posixpath.normpath(path[len("/ui/"):])
-            if relative.startswith(("..", "/")):
+            # jen soubory uvnitř složky rozhraní: žádné „..“, zpětná lomítka ani písmena disků (Windows)
+            if relative.startswith(("..", "/")) or "\\" in relative or ":" in relative or "\x00" in relative:
                 return self._send(404, "Nenalezeno.", "text/plain; charset=utf-8")
-            full = os.path.join(backend.ui_dir, *relative.split("/"))
-            if not os.path.isfile(full):
+            if relative == "index.html" and not self._authorized():
+                # úvodní stránka nese klíč: bez klíče v adrese ji server nevydá (ani jako /ui/index.html)
+                return self._send(403, "Přístup odepřen.", "text/plain; charset=utf-8")
+            root = os.path.realpath(backend.ui_dir)
+            full = os.path.realpath(os.path.join(root, *relative.split("/")))
+            try:
+                inside = os.path.commonpath([root, full]) == root
+            except ValueError:               # jiný disk
+                inside = False
+            if not inside or not os.path.isfile(full):
                 return self._send(404, "Nenalezeno.", "text/plain; charset=utf-8")
             with open(full, "rb") as source:
                 data = source.read()
@@ -143,7 +161,7 @@ def make_handler(backend):
             self._send(200, data, kind + ("; charset=utf-8" if kind.startswith("text/") else ""))
 
         def do_POST(self):
-            if not self._authorized():
+            if not self._local() or not self._authorized():
                 return self._send(403, json.dumps({"ok": False, "error": "Přístup odepřen."}))
             path = urllib.parse.urlparse(self.path).path
             length = int(self.headers.get("Content-Length") or 0)

@@ -100,7 +100,7 @@ def test_mpv_command_line_follows_the_audio_settings():
     stream = {"url": "https://cdn.example/v.mkv", "title": "Pelíšky", "subtitles": ["https://cdn.example/cz.srt"],
               "headers": {"User-Agent": "Promitarna/1"}}
     args = build_args("mpv", stream, 125.6, {"mode": "auto", "delay_ms": 100}, "/tmp/ipc")
-    assert args[0] == "mpv" and args[-1] == stream["url"] and "--start=125" in args
+    assert args[0] == "mpv" and args[-2:] == ["--", stream["url"]] and "--start=125" in args
     assert "--user-agent=Promitarna/1" in args and "--sub-file=https://cdn.example/cz.srt" in args
     assert "--audio-spdif=ac3,eac3,dts,dts-hd,truehd" in args             # předat soundbaru
     assert "--audio-delay=-0.100" in args                                  # zvuk ze soundbaru zní později
@@ -333,6 +333,7 @@ def test_player_panel_switches_tracks_and_subtitle_style(tmp_path):
     script = tmp_path / "fake_mpv.py"
     script.write_text(FAKE_MPV_PANEL, encoding="utf-8")
     log = tmp_path / "commands.log"
+    log.write_text("", encoding="utf-8")      # „přehrávaný soubor“ musí existovat (jinak ho přehrávač neotevře)
     launcher = tmp_path / "mpv"
     launcher.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, script), encoding="utf-8")
     launcher.chmod(0o755)
@@ -376,3 +377,49 @@ def test_failed_playback_reports_why_from_the_mpv_log(tmp_path):
     assert failure(str(tmp_path / "zadny.log"), 0) == ""
     args = build_args("mpv", {"url": "https://cdn.example/v.m3u8"}, 0, {}, log_file=str(log))
     assert "--ytdl=no" in args and "--log-file=%s" % log in args
+
+
+def test_server_gives_the_token_only_with_the_token_and_only_files_of_the_window(served):
+    """Úvodní stránka (nese klíč) jen s klíčem – i pod adresou /ui/index.html; nic mimo složku rozhraní
+    a nic pro požadavek, který nemířil na 127.0.0.1 (cizí doména přeložená na tento počítač)."""
+    backend, url, _api, _opened = served
+    port = urllib.parse.urlparse(url).port
+
+    def get(path, host=None):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        connection.request("GET", path, headers={"Host": host} if host else {})
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        return response.status, body
+
+    assert get("/ui/index.html")[0] == 403 and get("/")[0] == 403
+    status, body = get("/ui/index.html?t=" + backend.token)
+    assert status == 200 and backend.token.encode() in body
+    assert get("/ui/app.js")[0] == 200                                     # soubory rozhraní klíč nenesou
+    assert backend.token.encode() not in get("/ui/app.js")[1]
+    for path in ("/ui/..%5C..%5Cdata%5Csettings.json", "/ui/assets%5C..%5C..%5Capp.js", "/ui/C:%5CWindows%5Cwin.ini",
+                 "/ui/../promitarna_win/server.py", "/ui/%2e%2e/build.py"):
+        assert get(path)[0] == 404, path
+    assert get("/ui/app.js", host="zla-stranka.example:%d" % port)[0] == 403
+    assert get("/?t=" + backend.token, host="zla-stranka.example:%d" % port)[0] == 403
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request("POST", "/local/alive?t=" + backend.token, body="{}",
+                       headers={"Host": "zla-stranka.example:%d" % port})
+    assert connection.getresponse().status == 403
+    connection.close()
+
+
+def test_player_opens_only_web_addresses_and_existing_files(tmp_path):
+    from promitarna_win.player import Player, build_args, playable
+    assert playable("https://cdn.example/v.mkv") and playable("http://cdn.example/v.mkv")
+    video = tmp_path / "film.mkv"
+    video.write_bytes(b"x")
+    assert playable(str(video))
+    for url in ("--include=//host/share/x.conf", "--script=x.lua", "", None, "file:///etc/passwd",
+                str(tmp_path / "neni.mkv")):
+        assert not playable(url), url
+    player = Player(lambda action, params: None, "mpv-ktery-neni")
+    with pytest.raises(RuntimeError, match="neotevře"):
+        player.start({"url": "--include=x.conf"}, 0)
+    assert build_args("mpv", {"url": "https://cdn.example/v.mkv"}, 0, {})[-2:] == ["--", "https://cdn.example/v.mkv"]

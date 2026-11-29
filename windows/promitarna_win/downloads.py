@@ -9,6 +9,7 @@ když není zvolené, stahuje se do ``data/Stažené`` vedle programu.
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 
 CHUNK = 256 * 1024
@@ -47,7 +48,14 @@ class Downloads(object):
     def _run(self):
         attempt, last = 0, ""
         while True:
-            job = self.call("download_next", {"dir": self.folder(), "fresh": attempt > 0})
+            try:
+                folder = self.folder()
+            except OSError as error:
+                # složka pro stahování nejde vytvořit (odpojený disk): říct to, fronta počká
+                self.message = "Složka pro stahování není dostupná: %s" % error
+                self.call("download_next", {"dir": ""})     # logika si poznačí, že disk chybí
+                return
+            job = self.call("download_next", {"dir": folder, "fresh": attempt > 0})
             if not job or not job.get("vid"):
                 return
             if job["vid"] != last:
@@ -78,10 +86,19 @@ class Downloads(object):
         request = urllib.request.Request(job["url"], headers=dict(job.get("headers") or {}))
         if existing:
             request.add_header("Range", "bytes=%d-" % existing)
+        expected = int(job.get("total") or 0)
         try:
             with self.opener.open(request, timeout=30) as response:
                 if existing and response.status != 206:
                     existing = 0          # server navázání neumí: od začátku
+                if existing:
+                    # navazuje se jen na tentýž soubor: jiná celková délka = jiná verze, spojením by
+                    # vznikl poškozený soubor
+                    whole = (response.headers.get("Content-Range") or "").rpartition("/")[2]
+                    if whole.isdigit() and expected and int(whole) != expected:
+                        response.close()
+                        os.remove(part)
+                        return "Soubor na serveru se změnil, stahuji ho znovu od začátku."
                 length = int(response.headers.get("Content-Length") or 0)
                 total = existing + length if length else int(job.get("total") or 0)
                 done, reported = existing, 0.0
@@ -101,6 +118,19 @@ class Downloads(object):
                 return "Spojení se přerušilo (staženo %d z %d B)." % (os.path.getsize(part), total)
             os.replace(part, job["path"])
             return "done"
+        except urllib.error.HTTPError as error:
+            if error.code == 416 and existing:
+                # server nemá čím pokračovat: soubor je buď celý (nepovedlo se jen přejmenování),
+                # nebo rozpracovaná část patří jinému souboru
+                try:
+                    if expected and existing == expected:
+                        os.replace(part, job["path"])
+                        return "done"
+                    os.remove(part)
+                except OSError as failed:
+                    return "Stahování se nepodařilo: %s" % failed
+                return "Server odmítl pokračování stahování, stahuji od začátku."
+            return "Stahování se nepodařilo: %s" % error
         except Exception as error:   # síť, disk: zkusí se znovu, nakonec se položka označí jako nepovedená
             return "Stahování se nepodařilo: %s" % error
 
