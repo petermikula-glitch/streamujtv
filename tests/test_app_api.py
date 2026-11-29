@@ -4796,3 +4796,26 @@ def test_episode_version_with_other_content_is_gone_from_the_series_too(api, mon
     api(cards[-1]["target"]["call"], **cards[-1]["target"]["params"])
     cards = api("discover_episode", season=1, episode=1, **show)["items"]
     assert {card["target"]["params"].get("vid") for card in cards} == {wrong["id"], right["id"]}   # zase obě
+
+
+def test_title_page_lists_the_director_first_and_leads_to_his_films(api, monkeypatch):
+    # Režisér je v řadě s herci první a vede na své další filmy; u seriálu bez režiséra jeho tvůrce.
+    api("settings_set", tmdb_key="k" * 32)
+    _catalogue_search(monkeypatch, {})
+    _fake_tmdb(monkeypatch, {
+        "/movie/11": dict(FILM_DETAIL, credits={
+            "cast": [{"id": 5, "name": "Miroslav Donutil", "character": "Šebek"}],
+            "crew": [{"id": 7, "name": "Jan Hřebejk", "job": "Director", "profile_path": "/h.jpg"},
+                     {"id": 8, "name": "Petr Jarchovský", "job": "Screenplay"},
+                     {"id": 7, "name": "Jan Hřebejk", "job": "Director"}, {"name": "bez čísla", "job": "Director"}]}),
+        "/tv/77": {"id": 77, "name": "Archa", "created_by": [{"id": 9, "name": "Tvůrce Archy"}],
+                   "credits": {"crew": [{"id": 8, "name": "Někdo", "job": "Producer"}]}},
+    })
+    rows = {row["title"]: row["items"] for row in api("discover_title", **FILM)["rows"]}
+    assert "Hrají" not in rows and _titles(rows["Režie a herci"]) == ["Jan Hřebejk", "Miroslav Donutil"]
+    director = rows["Režie a herci"][0]
+    assert (director["subtitle"], director["image"]) == ("režie", "https://image.tmdb.org/t/p/h632/h.jpg")
+    assert director["target"] == {"type": "list", "call": "discover_person", "title": "Jan Hřebejk", "poster": True,
+                                  "params": {"id": 7, "name": "Jan Hřebejk", "dept": "Directing"}}
+    series = {row["title"]: row["items"] for row in api("discover_title", kind="tv", id=77, title="Archa")["rows"]}
+    assert [(card["title"], card["subtitle"]) for card in series["Režie"]] == [("Tvůrce Archy", "tvůrce")]

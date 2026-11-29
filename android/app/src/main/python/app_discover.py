@@ -1890,17 +1890,21 @@ def _related_rows(kind, params, info, state):
                     card["subtitle"] = " · ".join(text for text in ("Právě otevřený", card["subtitle"]) if text)
                 cards.append(card)
             rows.append({"title": "Celá série", "items": cards})
-    # herci před podobnými tituly: klepnutí na herce vede na jeho další filmy
+    # režisér a herci před podobnými tituly: klepnutí vede na další filmy režiséra nebo herce
     try:
         people = client.cast(tmdb_id, want_series=kind == "tv")
+        directors = client.directors(tmdb_id, want_series=kind == "tv")
     except TmdbError:
-        people = []
-    if people:
-        rows.append({"title": "Hrají", "items": [
-            api._card(person["name"], api._target("list", "discover", {"kind": "movie", "cast": str(person["id"])},
+        people, directors = [], []
+    crew = [api._card(person["name"], api._target(
+        "list", "discover_person", {"id": person["id"], "name": person["name"], "dept": "Directing"}, person["name"]),
+        person["role"], person["photo"], wide=not person["photo"], icon="movies") for person in directors]
+    cast = [api._card(person["name"], api._target("list", "discover", {"kind": "movie", "cast": str(person["id"])},
                                                   "Filmy – %s" % person["name"]),
                       person["character"], person["photo"], wide=not person["photo"], icon="movies")
-            for person in people]})
+            for person in people]
+    if crew or cast:
+        rows.append({"title": "Režie a herci" if crew and cast else "Režie" if crew else "Hrají", "items": crew + cast})
     try:
         similar = client.recommendations(kind, tmdb_id)
     except TmdbError:

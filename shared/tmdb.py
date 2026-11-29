@@ -182,6 +182,26 @@ class Tmdb(object):
         return people
 
     @_shaped
+    def directors(self, tmdb_id, want_series=False, limit=3):
+        """Režiséři titulu, u seriálu bez režiséra jeho tvůrci: ``[{"id", "name", "role", "photo"}]``
+        (``role`` je „režie“ nebo „tvůrce“). Stejný dotaz jako ``details``."""
+        kind = "tv" if want_series else "movie"
+        data = self._get("/%s/%s" % (kind, tmdb_id), append_to_response="credits")
+        crew = [(person, "režie") for person in (data.get("credits") or {}).get("crew") or []
+                if isinstance(person, dict) and person.get("job") == "Director"]
+        if want_series and not crew:
+            crew = [(person, "tvůrce") for person in data.get("created_by") or [] if isinstance(person, dict)]
+        people, seen = [], set()
+        for person, role in crew:
+            if not person.get("id") or not person.get("name") or person["id"] in seen:
+                continue
+            seen.add(person["id"])
+            photo = person.get("profile_path") or ""
+            people.append({"id": person["id"], "name": person["name"], "role": role,
+                           "photo": IMG + "h632" + photo if isinstance(photo, str) and photo.startswith("/") else ""})
+        return people[:limit]
+
+    @_shaped
     def seasons(self, tmdb_id):
         """Řady seriálu bez speciálů: [{"number", "title", "episodes", "poster"}]."""
         data = self._get("/tv/%d" % int(tmdb_id))
