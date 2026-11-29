@@ -423,3 +423,30 @@ def test_player_opens_only_web_addresses_and_existing_files(tmp_path):
     with pytest.raises(RuntimeError, match="neotevře"):
         player.start({"url": "--include=x.conf"}, 0)
     assert build_args("mpv", {"url": "https://cdn.example/v.mkv"}, 0, {})[-2:] == ["--", "https://cdn.example/v.mkv"]
+
+
+def test_build_takes_only_pinned_player_and_tools():
+    """Sestavení na GitHubu: mpv je jeden soubor se součtem, nástroje mají přesné verze se součty."""
+    import re
+
+    with open(os.path.join(ROOT, ".github", "workflows", "windows.yml"), encoding="utf-8") as handle:
+        workflow = handle.read()
+    date = re.search(r"^\s+MPV_DATE: '(\d{8})'$", workflow, re.M).group(1)
+    name = re.search(r"^\s+MPV_FILE: (\S+)$", workflow, re.M).group(1)
+    assert re.fullmatch(r"mpv-x86_64-%s-git-[0-9a-f]+\.7z" % date, name)
+    assert re.search(r"^\s+MPV_SHA256: [0-9a-f]{64}$", workflow, re.M)
+    # Žádné „poslední vydání“ a žádná instalace bez součtů.
+    assert "releases/latest" not in workflow
+    assert "pip install --quiet --require-hashes -r windows/requirements-build.txt" in workflow
+    assert "sha256sum --check" in workflow
+
+    with open(os.path.join(ROOT, "windows", "requirements-build.txt"), encoding="utf-8") as handle:
+        lines = [line.rstrip("\n") for line in handle]
+    packages = [line for line in lines if line and not line.startswith(("#", " "))]
+    assert packages
+    assert all(re.fullmatch(r"[a-z0-9-]+==[0-9][^ ]* \\", line) for line in packages), packages
+    for position, line in enumerate(lines):
+        if line in packages:
+            assert re.fullmatch(r"    --hash=sha256:[0-9a-f]{64}( \\)?", lines[position + 1])
+    for wanted in ("pyinstaller", "pywebview", "pillow"):
+        assert any(line.startswith(wanted + "==") for line in packages)
