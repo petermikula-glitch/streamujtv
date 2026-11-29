@@ -42,13 +42,20 @@ class Backend(object):
         self.keeper = None         # plnění seznamu na pozadí (background.Keeper)
         self.updater = None        # aktualizace programu (updater.Updater)
         self.close_window = None   # zavře vlastní okno programu (když nějaké má)
+        self.exit_now = None       # ukončí proces natvrdo (pojistka, kdyby se okno nezavřelo)
 
-    def leave(self, delay=1.5):
-        """Ukončí program (po chvilce, ať okno ještě dostane odpověď): kvůli instalaci nové verze."""
+    def leave(self, delay=1.5, patience=8):
+        """Ukončí program (po chvilce, ať okno ještě dostane odpověď): kvůli instalaci nové verze.
+        Kdyby se okno nezavřelo, po ``patience`` sekundách proces skončí sám – nová verze na to čeká
+        a přes běžící program by se nenainstalovala."""
         def stop():
             self.quit.set()
             if self.close_window:
                 self.close_window()
+            if self.exit_now:
+                last = threading.Timer(patience, self.exit_now)
+                last.daemon = True
+                last.start()
         timer = threading.Timer(delay, stop)
         timer.daemon = True
         timer.start()

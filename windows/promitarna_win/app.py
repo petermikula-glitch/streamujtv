@@ -106,6 +106,7 @@ def main():
     # aktualizace: zbytky po té minulé pryč; novou verzi nabídne okno po spuštění (viz ``updater``)
     backend.updater = updater.Updater(paths.program_dir(), data, VERSION, paths.FROZEN)
     backend.close_window = _close_own_window
+    backend.exit_now = lambda: os._exit(0)
     updater.cleanup(backend.updater.work)
     server, url = serve(backend)
     own_window, browser = _window(url, data)

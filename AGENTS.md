@@ -68,7 +68,8 @@ v `tests/test_app_api.py`.
   vydá (`app-v<verze>`) a aplikace ji nabídne vlastníkovi k instalaci. Rozpracované změny proto
   verzi nemění.
 - **Windows:** `VERSION` ve `windows/promitarna_win/__init__.py` a text ve `windows/RELEASE_NOTES.md`.
-  Nová verze v `main` se sama sestaví a vydá jako `win-v<verze>`.
+  Nová verze v `main` se sama sestaví a vydá jako `win-v<verze>` a program ji vlastníkovi sám nabídne
+  k instalaci (`windows/promitarna_win/updater.py`); text vydání se ukáže v té nabídce.
 
 ## Bez souhlasu vlastníka neměnit
 
