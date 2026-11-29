@@ -61,6 +61,18 @@ python3 -m pytest -q -p no:cacheprovider tests/test_windows.py
 python windows/build.py C:\cesta\k\mpv                 # ve Windows: zip do windows/dist
 ```
 
+Sestavení na GitHubu bere jen připnuté věci, aby se do zipu nedostalo nic, co nikdo nevybral:
+
+- **mpv** – jeden konkrétní soubor (`MPV_FILE` ve workflow `windows.yml`) s kontrolním součtem
+  `MPV_SHA256`. Stahuje se z vlastní kopie ve vydáních tohoto repozitáře (`mpv-<datum>`, vytvoří ji první
+  sestavení na `main`), jinak ze SourceForge projektu mpv-player-windows nebo z vydání
+  shinchiro/mpv-winbuild-cmake. Když součet nesedí, sestavení skončí chybou.
+  Povýšení: stáhnout nové sestavení `mpv-x86_64-<datum>-git-<commit>.7z`, spočítat `sha256sum` a ve
+  workflow změnit `MPV_DATE`, `MPV_FILE` a `MPV_SHA256` (všechny tři najednou).
+- **PyInstaller, pywebview, Pillow** a vše, co si přitáhnou – přesné verze se součty
+  v `requirements-build.txt` (instaluje se s `--require-hashes`). Jak soubor vytvořit znovu, je v jeho
+  hlavičce.
+
 Vydání: zvýšit `VERSION` v `promitarna_win/__init__.py`, popsat změny v `RELEASE_NOTES.md`; po sloučení
 do `main` workflow sestaví zip a vydá ho jako `win-v<verze>` (vydání se neoznačí jako „nejnovější“ –
 podle nejnovějšího vydání hledá aktualizace aplikace pro Android TV).

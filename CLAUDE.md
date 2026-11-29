@@ -32,7 +32,10 @@ Jak je to nastavené teď (při změně workflow tento odstavec upravte):
 - `windows.yml` – přenosná verze pro Windows (souhlas vlastníka 25. 11. 2026): pull request do `main`
   a odeslání do `main`, jen při změně ve `windows/` nebo v souboru workflow. Běží na Windows (počítá se
   dvojnásob): jeden běh asi 5 minut = 10 minut; po sloučení se nic nesestavuje, když stejný strom prošel
-  v pull requestu a vydání `win-v<verze>` už existuje.
+  v pull requestu a vydání `win-v<verze>` už existuje. Přehrávač mpv je připnutý na jeden soubor
+  s kontrolním součtem a nástroje pro sestavení na přesné verze (`windows/requirements-build.txt`);
+  první sestavení na `main` si připnutý mpv uloží jako vydání `mpv-<datum>` (není to vydání aplikace,
+  žádné minuty navíc).
 - Odeslání pracovní větve (`claude/…`, `codex/…`) nespouští nic: co má GitHub zkontrolovat, musí mít
   otevřený pull request do `main`.
 
