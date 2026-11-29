@@ -307,7 +307,7 @@ def test_playback_resolves_remembers_link_and_tracks_progress(api, monkeypatch):
     api("play", vid=REF)
     assert len(clients) == 3                            # se stejnou předvolbou zase ze zapamatované adresy
     with app_api._library() as lib:
-        assert json.loads(lib.get_kv(app_api.LINK_PREFIX + REF))["quality"] == "720"
+        assert json.loads(lib.get_kv(app_api.LINK_PREFIX + REF))["quality"].startswith("720|0|")
     api("settings_set", prefer_quality="best")
     assert "není" in api("play", vid="9:x:00000000000000ff")["error"]
 
@@ -4496,3 +4496,56 @@ def test_episode_resumed_without_its_title_stays_with_the_discover_series(api, m
     assert following["target"]["params"]["choice"] == "tv:77:1:2"          # další díl patří k seriálu
     other = _web(99, "Kolja 1996 CZ", 6000)                                  # video, které z Objevuj není
     assert api("play", vid=other["id"], web_result=other)["choice"] == ""
+
+
+def test_audit_playback_and_download_state_stays_consistent(api, tmp_path, monkeypatch):
+    """Nálezy auditu: zhlédnuté a znovu rozkoukané video je zpět v Rozkoukaných; stažený soubor jde pustit,
+    i když jeho záznam z katalogu zmizel; opakované stažení si pamatuje délku souboru; adresa souboru
+    se po změně nejnižší kvality vybírá znovu."""
+    _fill()
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    api("watched_set", vid=REF, watched=True)
+    assert "Filmy" not in _section(api, "progress")
+    with app_api._library() as lib:                                          # později puštěné znovu a nedokoukané
+        lib.conn.execute("UPDATE watched_marks SET marked_at = marked_at - 100")
+        lib.conn.commit()
+    api("progress_save", track=REF, position=1500, total=6000, started=True)
+    assert [card["target"]["params"]["vid"] for card in _section(api, "progress")["Filmy"]] == [REF]
+
+    disk = tmp_path / "usb"
+    disk.mkdir()
+    api("download_add", vid=REF)
+    job = api("download_next", dir=str(disk))
+    api("download_progress", vid=REF, done=50, total=200)
+    api("download_fail", vid=REF, error="Na disku došlo místo.")
+    api("download_add", vid=REF)                                             # zkusit znovu
+    assert api("download_next", dir=str(disk))["total"] == 200               # navazuje se jen na tentýž soubor
+    open(job["path"], "wb").write(b"x" * 10)
+    api("download_finish", vid=REF, size=10)
+    with app_api._library() as lib, lib.conn:                                # záznam z katalogu zmizel
+        lib.conn.execute("DELETE FROM videos WHERE id=?", (REF,))
+    stream = api("play", vid=REF)
+    assert stream["local"] is True and stream["url"] == job["path"]
+
+
+def test_cached_stream_link_follows_minimum_quality_and_account(api, monkeypatch):
+    _fill()
+    api("settings_set", username="a@b.cz", password="heslo", prefer_quality="small", min_quality="")
+    picked = []
+
+    class Client(object):
+        def get_streams(self, vid):
+            return [{"url": "u480", "quality": "480p"}, {"url": "u1080", "quality": "1080p"}], ""
+
+        def resolve(self, url):
+            picked.append(url)
+            return "https://cdn.x/%s.mp4" % url
+
+    monkeypatch.setattr(app_api, "_client", lambda: Client())
+    first = app_api._stream_link(REF)[0]
+    assert app_api._stream_link(REF)[0] == first and len(picked) == 1          # zapamatovaná adresa
+    api("settings_set", min_quality="1080")
+    app_api._stream_link(REF)
+    assert len(picked) == 2                                                  # jiná nejnižší kvalita: vybrat znovu
+    with app_api._library() as lib:
+        assert "a@b.cz" not in (lib.get_kv(app_api.LINK_PREFIX + REF) or "")   # e-mail se do katalogu neukládá

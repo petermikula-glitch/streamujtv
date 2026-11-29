@@ -14,6 +14,7 @@ O tom, kam která položka vede, rozhoduje tento modul – každá karta nese ``
 
 Modul nesmí importovat nic z Androidu, aby šel testovat mimo něj.
 """
+import hashlib
 import json
 import os
 import re
@@ -62,6 +63,7 @@ UPDATE_SOURCE = "https://github.com/petermikula-glitch/streamujtv/releases/downl
 
 _STATE = {"dir": "", "progress": "", "busy": False}
 _DOWNLOADS_LOCK = threading.RLock()
+_ERRORS_LOCK = threading.Lock()
 _LOCK = threading.Lock()   # dlouhé operace (synchronizace, metadata) běží nejvýš jedna
 
 
@@ -1395,6 +1397,14 @@ def _playable_video(lib, params):
             lib.upsert_video(vid, title, "search", nameparser.parse(title), duration=result.get("duration", 0),
                              thumb=result.get("thumb", ""), size=result.get("size", ""), quality=result.get("quality", ""))
             video = lib.find_video(vid)
+    if not video and vid:
+        # Stažený soubor, jehož záznam z katalogu zmizel (obnova starší zálohy, smazání z účtu): soubor
+        # na disku je a má jít pustit – záznam se doplní z údajů o stažení.
+        entry = _downloads().get(vid)
+        if entry and entry.get("state") == "done" and os.path.exists(entry.get("path") or ""):
+            title = entry.get("title") or os.path.basename(entry["path"])
+            lib.upsert_video(vid, title, "search", nameparser.parse(title), thumb=entry.get("image") or "")
+            video = lib.find_video(vid)
     if not video:
         raise ApiError("Video v katalogu není. Zkuste synchronizaci.")
     return video
@@ -1479,7 +1489,11 @@ def _stream_link(vid, fresh=False):
     with _library() as lib:
         # video puštěné (nebo stahované) ze stránky titulu se řídí předvolbami toho titulu
         prefs = _title_prefs(lib, lib.get_kv(ART_PREFIX + vid))
-        cached = None if fresh else _link_get(lib, vid, prefs["quality"])
+        # zapamatovaná adresa platí jen pro stejnou volbu kvality, nejnižší kvalitu a stejný účet
+        # (účet jen jako krátký otisk – e-mail do katalogu nepatří)
+        account = hashlib.sha256((_settings().get("username") or "").encode("utf-8")).hexdigest()[:8]
+        picked = "%s|%s|%s" % (prefs["quality"], prefs.get("minimum") or 0, account)
+        cached = None if fresh else _link_get(lib, vid, picked)
     if cached:
         return cached["url"], cached.get("subtitles") or {}
     client = _client()
@@ -1501,7 +1515,7 @@ def _stream_link(vid, fresh=False):
         raise ApiError("Přehraj.to: %s" % error)
     with _library() as lib:
         lib.set_kv(LINK_PREFIX + vid, json.dumps({"url": url, "subtitles": subtitles, "ts": int(time.time()),
-                                                  "quality": prefs["quality"], "stream": stream.get("quality")}))
+                                                  "quality": picked, "stream": stream.get("quality")}))
     return url, subtitles
 
 
@@ -2664,7 +2678,10 @@ def download_add(params):
         title = _video_title(video, meta)
         items[vid] = {"vid": vid, "title": title, "image": meta.get("poster") or video.get("thumb") or "",
                       "wide": not meta.get("poster"), "state": "queued", "path": entry.get("path") or "",
-                      "done": 0, "total": 0, "error": "", "subtitles": [], "added": int(time.time())}
+                      # délka z minulého pokusu zůstává: podle ní stahování pozná, že rozpracovaný soubor
+                      # patří jiné verzi, a nenaváže na něj
+                      "done": 0, "total": int(entry.get("total") or 0), "error": "", "subtitles": [],
+                      "added": int(time.time())}
         _save_downloads(items)
     return {"message": "Zařazeno ke stažení: %s" % title, "start": True}
 
@@ -2698,8 +2715,11 @@ def download_next(params):
         target = entry.get("path") or ""
         if os.path.dirname(target) != directory:  # nová položka, nebo mezitím jiný disk
             target = os.path.join(directory, name)
-            taken = {other.get("path") for other in items.values() if other.get("vid") != vid}
-            if target in taken:
+            # Jméno bez přípony musí být jen jedno: titulky se ukládají vedle videa pod stejným jménem
+            # („Film.1.vtt“), a dvě verze téhož filmu (.mkv a .mp4) by si je jinak přepisovaly.
+            taken = {os.path.splitext(other.get("path") or "")[0] for other in items.values()
+                     if other.get("vid") != vid}
+            if os.path.splitext(target)[0] in taken:
                 base, extension = os.path.splitext(target)
                 target = "%s [%s]%s" % (base, _safe_name(vid)[:12], extension)
         base = os.path.splitext(target)[0]
@@ -3040,9 +3060,12 @@ def _errors():
 def _remember_error(action, text):
     """Posledních pár chyb pro Diagnostiku; zápis nesmí nikdy shodit odpověď."""
     try:
-        entries = ([{"time": int(time.time()), "action": str(action)[:40], "text": str(text)[:300]}] + _errors())
-        with open(_path(ERRORS), "w", encoding="utf-8") as f:
-            json.dump(entries[:ERRORS_KEEP], f, ensure_ascii=False)
+        with _ERRORS_LOCK:   # víc chyb najednou (hlavní obrazovka bez připojení) si soubor nesmí přepsat pod rukama
+            entries = ([{"time": int(time.time()), "action": str(action)[:40], "text": str(text)[:300]}] + _errors())
+            temporary = _path(ERRORS + ".tmp")
+            with open(temporary, "w", encoding="utf-8") as f:
+                json.dump(entries[:ERRORS_KEEP], f, ensure_ascii=False)
+            os.replace(temporary, _path(ERRORS))
     except (OSError, ApiError):
         pass
 

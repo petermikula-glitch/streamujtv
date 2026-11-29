@@ -1252,8 +1252,9 @@ class Library(object):
              "JOIN videos v ON v.id = h.vid WHERE " + visible + " ")
         params = []
         if in_progress:
+            # stejně jako ``resume_points``: značka „zhlédnuto“ skryje jen starší rozkoukání
             q += ("AND h.position >= ? AND h.total > 0 AND h.position < h.total * ? "
-                  "AND h.vid NOT IN (SELECT vid FROM watched_marks) ")
+                  "AND h.vid NOT IN (SELECT vid FROM watched_marks WHERE marked_at >= h.last_played) ")
             params += [IN_PROGRESS_MIN, IN_PROGRESS_MAX]
         q += "ORDER BY h.last_played DESC, h.rowid DESC LIMIT ?"
         params.append(limit)
