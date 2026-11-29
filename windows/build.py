@@ -101,7 +101,8 @@ F celá obrazovka, Q konec, M panel se zvukovou stopou, titulky a jejich vzhlede
 
 Chráněné pořady iVysílání (DRM) tahle verze nepřehrává – pusťte je na webu iVysílání.
 
-Nová verze: zip rozbalte přes tuhle složku (složka data zůstane). Smazání: zavřete okno programu
+Nová verze: program ji nabídne sám, stáhne a nainstaluje (data zůstanou); jinak jde zip rozbalit
+ručně přes tuhle složku. Smazání: zavřete okno programu
 (program pak skončí celý) a složku smažte; kdyby to nešlo, ukončete Promitarna ve Správci úloh.
 """
 

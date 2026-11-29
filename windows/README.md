@@ -20,6 +20,7 @@ přenést jinam (i na flashku). Do systému se nic nezapisuje.
 | Stahování | `promitarna_win/downloads.py` | totéž co `DownloadService` na televizi (navazování `.part`, titulky) |
 | Plnění na pozadí | `promitarna_win/background.py` | totéž co `IndexService` na televizi: každých 5 minut a po změně nastavení `index_keepalive`; počítač mezitím neusne (nejvýš 10 h) |
 | Spuštění | `promitarna_win/app.py`, `Promitarna.py` | okno přes pywebview (WebView2), jinak Edge v režimu aplikace; po zavření okna skončí celý proces i s mpv a Edge (nic nedrží soubory) |
+| Aktualizace | `promitarna_win/updater.py` | program se sám zeptá GitHubu na vydání `win-v<verze>`, nabídne ho, stáhne zip, ověří otisk SHA-256, rozbalí a nová verze přepíše starou (viz níže) |
 | Sestavení | `build.py`, workflow `windows.yml` | PyInstaller + mpv → `dist/Promitarna-<verze>-windows.zip` |
 
 Během přehrávání: klávesa **M** v mpv film zmenší a v okně aplikace ukáže panel se zvukovou stopou,
@@ -44,12 +45,30 @@ Ovládání: myš (boční tlačítko Zpět funguje), nebo klávesnice – šipk
 `m` nebo pravé tlačítko myši (nabídka karty), `/` (hledat). V mpv: mezerník, šipky, `#` zvuková stopa,
 `j` titulky, `f` celá obrazovka, `q` konec, `m` panel se zvukem a titulky v okně aplikace.
 
+## Aktualizace programu
+
+Chvíli po spuštění se okno zeptá (`/local/update_check`), jestli vyšla novější verze; nejvýš jednou
+za 12 hodin, ručně tlačítkem „Zkontrolovat aktualizace“ v Nastavení. Nabízí se jen soubor
+`Promitarna-<verze>-windows.zip` z vydání `win-v<verze>` tohoto repozitáře, u kterého GitHub uvádí
+otisk SHA-256 (`updater.newest`). Po potvrzení:
+
+1. zip se stáhne do `data/aktualizace`, ověří se velikost a otisk a rozbalí se (jen soubory uvnitř
+   složky `Promitarna`),
+2. spustí se `Promitarna.exe` z rozbalené nové verze s příkazem `--instalovat <složka programu> <pid>`
+   a starý program skončí,
+3. nová verze počká, až starý program skončí, zkopíruje se přes něj (složka `data` zůstává) a spustí
+   program z původního místa; zbytky v `data/aktualizace` se smažou při dalším spuštění.
+
+Když se cokoli nepovede, starý program zůstává a důvod je v okně, případně v `data/aktualizace.log`;
+zip jde vždy stáhnout a rozbalit ručně přes složku programu. Při spuštění ze zdrojů (vývoj) se
+aktualizace jen oznámí a odkáže na stránku vydání. Kopírování a kontroly zipu jsou pokryté testy
+(`tests/test_windows.py`); samotná výměna běžícího programu jde vyzkoušet jen ve Windows.
+
 ## Co tu není (oproti televizi)
 
 - **Chráněné pořady iVysílání (DRM)** – podle zásad projektu se přehrávají jen vestavěným Widevine
   zařízení s Android TV; na počítači se pouštějí na webu iVysílání.
-- Řada „Pokračovat ve sledování“ na domovské obrazovce a automatické aktualizace (nová verze: stáhnout
-  nový zip, složku `data` ponechat).
+- Řada „Pokračovat ve sledování“ na domovské obrazovce.
 - Výběr disku a přesun stažených souborů: složka pro stahování se zadává v Nastavení.
 
 ## Zkoušení a sestavení

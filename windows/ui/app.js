@@ -105,6 +105,74 @@ function dialog(spec) {
 }
 const info = (title, text) => dialog({title, message: text});
 
+// --- aktualizace programu ------------------------------------------------------------------------
+// Program si sám zjistí, že vyšla nová verze (updater.py), nabídne ji, stáhne, ověří a nainstaluje;
+// pak se sám spustí znovu. Ze zdrojů (bez sestaveného programu) jen odkáže na stránku vydání.
+
+const megabytes = (bytes) => Math.round((bytes || 0) / 1048576) + " MB";
+let updateTimer = 0;
+
+function offerUpdate(status) {
+  const later = {label: "Později"};
+  if (!status.auto) {
+    dialog({title: "Nová verze " + status.version,
+            message: (status.notes ? status.notes + "\n\n" : "") + "Stáhněte zip ze stránky vydání a rozbalte ho přes složku programu.",
+            buttons: [{label: "Otevřít stránku vydání", primary: true, action: () => local("open", {url: status.page})}, later]});
+    return;
+  }
+  dialog({title: "Nová verze " + status.version,
+          message: (status.notes ? status.notes + "\n\n" : "") + "Aktualizace se stáhne (" + megabytes(status.size) +
+            "), nainstaluje a program se sám spustí znovu. Nastavení, katalog i stažená videa zůstanou.",
+          buttons: [{label: "Aktualizovat", primary: true, action: startUpdate}, later]});
+}
+
+async function startUpdate() {
+  const started = await local("update_start");
+  if (!started.ok) { toast(started.error); return; }
+  const box = dialog({title: "Stahuji novou verzi…", message: "0 %", buttons: [{label: "Nechat běžet na pozadí"}]});
+  clearInterval(updateTimer);
+  updateTimer = setInterval(async () => {
+    const answer = await local("update_status");
+    const status = answer.ok ? answer.data : {state: "failed", error: answer.error};
+    if (status.state === "downloading") {
+      const message = box.querySelector(".message");
+      if (message) message.textContent = (status.size ? Math.floor(100 * status.done / status.size) : 0) + " % z " + megabytes(status.size);
+      return;
+    }
+    clearInterval(updateTimer);
+    if (dialogs.includes(box)) box.close();
+    if (status.state === "ready") {
+      dialog({title: "Nová verze je připravená",
+              message: "Program se teď zavře, nainstaluje verzi " + status.version + " a sám se znovu spustí. Trvá to pár vteřin.",
+              buttons: [{label: "Nainstalovat", primary: true, action: applyUpdate}, {label: "Až příště"}]});
+    } else {
+      dialog({title: "Aktualizace se nepovedla",
+              message: (status.error || "Zkuste to později.") + "\n\nNovou verzi jde stáhnout i ručně ze stránky vydání.",
+              buttons: [{label: "Otevřít stránku vydání", action: () => local("open", {url: status.page})},
+                        {label: "Zavřít", primary: true}]});
+    }
+  }, 1000);
+}
+
+async function applyUpdate() {
+  const answer = await local("update_apply");
+  if (answer.ok && answer.data.applied) {
+    dialog({title: "Instaluji novou verzi", message: "Program se zavře a za chvíli se sám spustí znovu.", buttons: []});
+    setTimeout(() => { try { window.close(); } catch (error) { /* okno zavře program sám */ } }, 1200);
+  } else {
+    toast((answer.data && answer.data.error) || answer.error || "Instalaci se nepodařilo spustit.");
+  }
+}
+
+// ``force``: uživatel se ptá sám (Nastavení) – dozví se i to, že nic nového není
+async function checkUpdate(force) {
+  const answer = await local("update_check", {force: !!force});
+  if (!answer.ok) { if (force) toast(answer.error); return; }
+  const status = answer.data;
+  if (status.state === "available") offerUpdate(status);
+  else if (force) toast(status.state === "failed" ? status.error : "Máte nejnovější verzi (" + status.current + ").");
+}
+
 // --- karty a řady ------------------------------------------------------------------------------
 
 function cardNode(card, onOpen) {
@@ -693,8 +761,8 @@ async function renderSettings(screen) {
   check.onclick = () => openTarget({type: "command", call: "account_status", params: {}}, "Ověření přihlášení");
   const sync = el("button", "f btn", "Synchronizovat s účtem");
   sync.onclick = () => openTarget({type: "command", call: "sync", params: {}}, "Synchronizace");
-  const updates = el("button", "f btn", "Nové verze na GitHubu");
-  updates.onclick = () => local("open", {url: "https://github.com/petermikula-glitch/streamujtv/releases"});
+  const updates = el("button", "f btn", "Zkontrolovat aktualizace");
+  updates.onclick = () => checkUpdate(true);
   buttons.append(save, cleanup, check, sync, updates);
   form.append(buttons);
   box.append(form);
@@ -1302,4 +1370,6 @@ window.addEventListener("pagehide", () => {
   });
   const downloads = await api("downloads_pending");
   if (downloads.ok && downloads.data.pending) local("downloads");
+  // nová verze programu: nabídnout chvíli po spuštění (ne přes jiné otevřené okno)
+  setTimeout(() => { if (!dialogs.length) checkUpdate(false); }, 4000);
 })();

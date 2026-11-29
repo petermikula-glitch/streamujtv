@@ -2,7 +2,8 @@
 
 - ``GET /`` a ``/ui/…``: rozhraní (HTML, JS, CSS, ikony a malby),
 - ``POST /api/<akce>``: logika aplikace – ``app_api.call(akce, parametry)``, stejně jako na televizi,
-- ``POST /local/<akce>``: co je jen ve Windows – přehrávač mpv, otevření odkazu, stahování, konec.
+- ``POST /local/<akce>``: co je jen ve Windows – přehrávač mpv, otevření odkazu, stahování, aktualizace
+  programu, konec.
 
 Klíč (``token``) brání tomu, aby se na server dostala jiná stránka otevřená v prohlížeči nebo jiný
 program v počítači: bez něj server nevydá úvodní stránku (jediné místo, kde klíč je) ani nic nevykoná.
@@ -39,6 +40,18 @@ class Backend(object):
         self.quit = threading.Event()
         self.closed = 0.0          # kdy okno ohlásilo zavření (při obnovení stránky se zase ozve)
         self.keeper = None         # plnění seznamu na pozadí (background.Keeper)
+        self.updater = None        # aktualizace programu (updater.Updater)
+        self.close_window = None   # zavře vlastní okno programu (když nějaké má)
+
+    def leave(self, delay=1.5):
+        """Ukončí program (po chvilce, ať okno ještě dostane odpověď): kvůli instalaci nové verze."""
+        def stop():
+            self.quit.set()
+            if self.close_window:
+                self.close_window()
+        timer = threading.Timer(delay, stop)
+        timer.daemon = True
+        timer.start()
 
     def call(self, action, params):
         """Akce logiky; vrací data, nebo ``None`` při chybě (pro přehrávač a stahování)."""
@@ -99,6 +112,22 @@ class Backend(object):
             started = self.downloads.start()
             return {"ok": True, "data": {"started": started, "running": self.downloads.running(),
                                          "message": self.downloads.message}}
+        # aktualizace programu: zjistit, stáhnout (na pozadí) a nainstalovat – program se pak sám spustí znovu
+        if action in ("update_check", "update_status", "update_start", "update_apply"):
+            if self.updater is None:
+                return {"ok": False, "error": "Aktualizace tu nejsou k dispozici."}
+            if action == "update_check":
+                return {"ok": True, "data": self.updater.check(bool(params.get("force")))}
+            if action == "update_start":
+                return {"ok": True, "data": self.updater.start()}
+            if action == "update_apply":
+                applied = self.updater.apply()
+                if applied:
+                    if self.player is not None:
+                        self.player.stop()
+                    self.leave()
+                return {"ok": True, "data": dict(self.updater.status(), applied=applied)}
+            return {"ok": True, "data": self.updater.status()}
         if action == "folder":
             backups = os.path.join(os.path.dirname(self.downloads.default_dir), "Zálohy")
             os.makedirs(backups, exist_ok=True)

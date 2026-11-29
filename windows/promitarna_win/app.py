@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import paths
+from . import VERSION, paths, updater
 from .background import Keeper
 from .downloads import Downloads
 from .player import Player
@@ -67,6 +67,16 @@ def _window(url, data_dir):
     return False, None
 
 
+def _close_own_window():
+    """Zavře vlastní okno (pywebview), aby program mohl skončit – třeba kvůli instalaci nové verze."""
+    try:
+        import webview
+        for window in list(webview.windows):
+            window.destroy()
+    except Exception:
+        pass
+
+
 def _close(process):
     """Ukončí proces (Edge s oknem programu), pokud ještě běží."""
     if process is None or process.poll() is not None:
@@ -93,6 +103,10 @@ def main():
     backend.downloads = Downloads(backend.call, os.path.join(data, "Stažené"))
     backend.keeper = Keeper(backend.call)
     backend.keeper.start()
+    # aktualizace: zbytky po té minulé pryč; novou verzi nabídne okno po spuštění (viz ``updater``)
+    backend.updater = updater.Updater(paths.program_dir(), data, VERSION, paths.FROZEN)
+    backend.close_window = _close_own_window
+    updater.cleanup(backend.updater.work)
     server, url = serve(backend)
     own_window, browser = _window(url, data)
     if not own_window:
@@ -110,6 +124,12 @@ def run():
     """Spuštění programu: po zavření okna proces skončí hned. Vlákna na pozadí (ověřování seznamu,
     stahování) by ho jinak mohla chvíli držet – a s ním otevřené soubory ve složce. Data se ukládají
     průběžně, nic se tím neztratí."""
+    if updater.INSTALL in sys.argv[1:]:
+        # tahle (nová) verze byla spuštěna z rozbalené aktualizace: přepíše starou a spustí ji
+        arguments = sys.argv[sys.argv.index(updater.INSTALL) + 1:]
+        target = arguments[0] if arguments else ""
+        pid = int(arguments[1]) if len(arguments) > 1 and arguments[1].isdigit() else 0
+        os._exit(updater.install(target, pid) if target else 1)
     code = main()
     for stream in (sys.stdout, sys.stderr):   # program bez konzole je nemá (None)
         if stream is not None:

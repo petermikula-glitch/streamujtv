@@ -450,3 +450,137 @@ def test_build_takes_only_pinned_player_and_tools():
             assert re.fullmatch(r"    --hash=sha256:[0-9a-f]{64}( \\)?", lines[position + 1])
     for wanted in ("pyinstaller", "pywebview", "pillow"):
         assert any(line.startswith(wanted + "==") for line in packages)
+
+
+def _release(version, data=b"", url=None, digest=None, name=None, **extra):
+    import hashlib
+    name = name or "Promitarna-%s-windows.zip" % version
+    asset = {"name": name, "size": len(data),
+             "browser_download_url": url or "https://github.com/petermikula-glitch/streamujtv/releases/download/"
+                                            "win-v%s/%s" % (version, name),
+             "digest": digest if digest is not None else "sha256:" + hashlib.sha256(data).hexdigest()}
+    return dict({"tag_name": "win-v" + version, "body": "Co je nového ve verzi %s." % version, "assets": [asset]}, **extra)
+
+
+def _program_zip(tmp_path, files=None, name="nova.zip"):
+    import zipfile
+    path = tmp_path / name
+    with zipfile.ZipFile(path, "w") as archive:
+        for inner, text in (files or {"Promitarna/Promitarna.exe": "nový program", "Promitarna/mpv/mpv.exe": "mpv",
+                                      "Promitarna/_internal/knihovna.dll": "nová knihovna"}).items():
+            archive.writestr(inner, text)
+    return path.read_bytes()
+
+
+def test_update_offers_only_a_newer_windows_release_from_this_repository():
+    from promitarna_win import updater
+    data = b"zip"
+    releases = [
+        _release("0.1.16", data), _release("0.1.20", data, draft=True), _release("0.1.19", data, prerelease=True),
+        {"tag_name": "app-v0.99.0", "assets": [{"name": "MojeVidea-0.99.0.apk"}]},          # aplikace pro televizi
+        {"tag_name": "mpv-20261108", "assets": [{"name": "mpv-x86_64-20261108-git-55d3feb45c.7z"}]},
+        _release("0.1.18", data, url="https://example.com/Promitarna-0.1.18-windows.zip"),   # soubor odjinud
+        _release("0.1.17", data, digest=""),                                                 # bez otisku
+        _release("0.1.21", data, name="neco-jineho.zip"), "nesmysl",
+    ]
+    offer = updater.newest(releases, "0.1.15")
+    assert (offer["version"], offer["size"], offer["notes"]) == ("0.1.16", 3, "Co je nového ve verzi 0.1.16.")
+    assert offer["url"].startswith(updater.SOURCE) and len(offer["sha256"]) == 64
+    assert updater.newest(releases, "0.1.16") is None and updater.newest(releases, "0.2.0") is None
+    assert updater.newest({"message": "API rate limit exceeded"}, "0.1.15") is None
+    assert updater.version_key("0.1.9") < updater.version_key("0.1.10") < updater.version_key("0.2")
+
+
+def test_update_is_downloaded_checked_and_unpacked(tmp_path):
+    import io
+    from promitarna_win import updater
+    data = _program_zip(tmp_path)
+    asked = []
+
+    def fetch(current):
+        asked.append(current)
+        return [_release("0.1.16", data)]
+
+    served = {"data": data}
+    made = updater.Updater(str(tmp_path / "program"), str(tmp_path / "data"), "0.1.15", frozen=True,
+                           fetch=fetch, opener=lambda url, current: io.BytesIO(served["data"]))
+    status = made.check()
+    assert (status["state"], status["version"], status["current"]) == ("available", "0.1.16", "0.1.15")
+    made.check()
+    assert asked == ["0.1.15"]                                               # podruhé se GitHubu neptá
+    assert made.check(force=True)["state"] == "available" and len(asked) == 2
+
+    folder = made.fetch_and_unpack(made.offer)                               # stažení, otisk, rozbalení
+    assert open(os.path.join(folder, "Promitarna.exe")).read() == "nový program"
+    assert os.path.isfile(os.path.join(folder, "mpv", "mpv.exe"))
+    assert not [name for name in os.listdir(made.work) if name.endswith(".zip")]   # zip po rozbalení pryč
+
+    served["data"] = data[:-1] + b"X"                                        # jiný obsah než podle otisku
+    with pytest.raises(updater.UpdateError, match="otisku"):
+        made.fetch_and_unpack(made.offer)
+    served["data"] = data[:10]                                               # přerušené stažení
+    with pytest.raises(updater.UpdateError, match="není celý"):
+        made.fetch_and_unpack(made.offer)
+
+    with pytest.raises(updater.UpdateError):                                 # zip, který není Promítárna
+        bad = tmp_path / "jiny.zip"
+        bad.write_bytes(_program_zip(tmp_path, {"neco/Promitarna.exe": "x"}, "j.zip"))
+        updater.extract(str(bad), str(tmp_path / "ven"))
+    with pytest.raises(updater.UpdateError, match="neočekávaný obsah"):      # cesta ven ze složky
+        bad = tmp_path / "ven.zip"
+        bad.write_bytes(_program_zip(tmp_path, {"Promitarna/Promitarna.exe": "x", "Promitarna/../../zlo.txt": "x"}, "v.zip"))
+        updater.extract(str(bad), str(tmp_path / "ven2"))
+    assert not (tmp_path / "zlo.txt").exists()
+
+    newer = updater.Updater(str(tmp_path / "program"), str(tmp_path / "data"), "0.1.16", frozen=True,
+                            fetch=lambda current: 1 / 0)                     # po aktualizaci: stará nabídka neplatí
+    assert newer.check()["state"] == "idle"
+    assert newer.check(force=True)["state"] == "failed"                      # ručně: chyba se ohlásí
+    updater.cleanup(made.work)
+    assert os.listdir(made.work) == ["stav.json"]
+
+
+def test_new_version_copies_itself_over_the_old_one_and_keeps_the_data(tmp_path):
+    from promitarna_win import updater
+    old, new = tmp_path / "Promitarna", tmp_path / "Promitarna" / "data" / "aktualizace" / "nova" / "Promitarna"
+    (old / "data" / "aplikace").mkdir(parents=True)
+    (old / "_internal").mkdir()
+    (old / "Promitarna.exe").write_text("starý program")
+    (old / "_internal" / "knihovna.dll").write_text("stará knihovna")
+    (old / "data" / "aplikace" / "settings.json").write_text("nastavení")
+    (new / "_internal").mkdir(parents=True)
+    (new / "data").mkdir()
+    (new / "Promitarna.exe").write_text("nový program")
+    (new / "_internal" / "knihovna.dll").write_text("nová knihovna")
+    (new / "_internal" / "nova.dll").write_text("přibylo")
+    (new / "data" / "cizi.txt").write_text("data z nové verze se nepřenášejí")
+
+    assert updater.install(str(old), source=str(new), launch=False) == 0
+    assert (old / "Promitarna.exe").read_text() == "nový program"
+    assert (old / "_internal" / "knihovna.dll").read_text() == "nová knihovna"
+    assert (old / "_internal" / "nova.dll").exists()
+    assert (old / "data" / "aplikace" / "settings.json").read_text() == "nastavení"   # data zůstala
+    assert not (old / "data" / "cizi.txt").exists()
+
+    (new / "Promitarna.exe").unlink()                                        # rozbitá nová verze: nic se nepřepíše
+    (old / "Promitarna.exe").write_text("starý program")
+    assert updater.install(str(old), source=str(new), launch=False) == 1
+    assert (old / "Promitarna.exe").read_text() == "starý program"
+    assert "nepovedla" in (old / "data" / "aktualizace.log").read_text(encoding="utf-8")
+    assert updater.install(str(old), source=str(old), launch=False) == 1     # nikdy sama přes sebe
+
+
+def test_window_asks_the_program_about_updates(served, tmp_path):
+    from promitarna_win import updater
+    backend, url, _api, _opened = served
+    assert _post(url, "/local/update_check", backend.token, {})[1]["ok"] is False   # bez aktualizací (testy, vývoj)
+    data = _program_zip(tmp_path)
+    backend.updater = updater.Updater(str(tmp_path / "program"), str(tmp_path / "data"), "0.1.15", frozen=False,
+                                      fetch=lambda current: [_release("0.1.16", data)])
+    answer = _post(url, "/local/update_check", backend.token, {"force": True})[1]["data"]
+    assert (answer["state"], answer["version"], answer["auto"]) == ("available", "0.1.16", False)
+    assert answer["page"].endswith("/releases")
+    started = _post(url, "/local/update_start", backend.token, {})[1]["data"]     # ze zdrojů se sama neinstaluje
+    assert started["state"] == "failed" and "stránky vydání" in started["error"]
+    applied = _post(url, "/local/update_apply", backend.token, {})[1]["data"]
+    assert applied["applied"] is False and not backend.quit.is_set()
