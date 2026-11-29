@@ -2999,17 +2999,25 @@ def _person_card(person):
         wide=not photo, icon="movies")
 
 
+PERSON_QUERY_MIN = 4             # od tolika písmen se k osobě, která výrazu odpovídá, rovnou ukážou její tituly
+
+
 def people_rows(query, state):
-    """Řady pro hledání osob: ``(řady, přesná shoda)``. Řada Herci a režiséři, a když výraz přesně
-    odpovídá jménu jedné osoby, i řada jejích nejznámějších titulů – hledá-li někdo „Brad Pitt“,
-    chce jeho filmy, ne tituly, které mají to jméno v názvu."""
+    """Řady pro hledání osob: ``(řady, osoba napřed)``. Řada Herci a režiséři a řada nejznámějších titulů
+    osoby, kterou někdo nejspíš hledá: té, jejíž jméno výrazu přesně odpovídá, jinak nejznámější z těch,
+    jejichž jménu výraz odpovídá (stačí příjmení: „forman“, „tarantino“). Hledá-li někdo režiséra nebo
+    herce, chce jeho filmy – ne tituly, které mají to jméno v názvu, ani jen kartu osoby.
+
+    ``osoba napřed``: výraz je přesně jméno osoby – její řady patří před tituly."""
     people = find_people(query)
     if not people:
         return [], False
     rows = [{"title": "Herci a režiséři", "items": [_person_card(person) for person in people]}]
     first = people[0]
     exact = search_results.normalize(first["name"]) == search_results.normalize(query)
-    if exact:
+    named = exact or (len(search_results.normalize(query).replace(" ", "")) >= PERSON_QUERY_MIN
+                      and _name_matches(first["name"], query))
+    if named:
         try:
             credits = _person_credits(first["id"], first.get("known_for_department") or "")
         except (TmdbError, api.ApiError):

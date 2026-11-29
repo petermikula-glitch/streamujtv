@@ -1198,8 +1198,15 @@ def search(params):
             results = {"items": [], "next": None}
         # nejdřív tituly (s vyznačením, co na Přehraj.to opravdu je), pak osoby, soubory a iVysílání;
         # když výraz přesně odpovídá jménu herce nebo režiséra, jde napřed on a jeho tituly
-        found_titles = app_discover.title_rows(titles.result(), state, results.get("results") or [])
+        listed = titles.result()
+        found_titles = app_discover.title_rows(listed, state, results.get("results") or [])
         found_people, exact = people.result()
+        if not exact and len(found_people) > 1:
+            # Výraz odpovídá jménu osoby (stačí příjmení) a aplikace ukazuje její tituly: jdou napřed, pokud
+            # se přesně tak nejmenuje žádný film nebo seriál („forman“ → filmy Miloše Formana, ne dokument o něm).
+            wanted = search_results.normalize(query)
+            exact = not any(search_results.normalize(item.get(key) or "") == wanted for item in listed
+                            for key in ("title", "name", "original_title", "original_name"))
         rows.extend(found_people + found_titles if exact else found_titles + found_people)
         cards = results["items"]
         if cards:

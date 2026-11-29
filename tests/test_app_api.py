@@ -2182,6 +2182,11 @@ def test_search_finds_people_and_lists_their_films(api, monkeypatch):
     assert director["target"] == {"type": "list", "call": "discover_person", "title": "Jan Svěrák", "poster": True,
                                   "params": {"id": 5, "name": "Jan Svěrák", "dept": "Directing"}}
 
+    surname = api("search", q="Svěrák Jan")["rows"]                          # ne přesně jméno, ale odpovídá mu:
+    assert [row["title"] for row in surname][:2] == ["Herci a režiséři", "Jan Svěrák – nejznámější tituly"]
+    assert _titles(surname[1]["items"])[:2] == ["Kolja", "Seriál"]           # rovnou jeho filmy (režie první)
+    assert [row["title"] for row in api("search", q="sve")["rows"]][:2] == ["Filmy", "Herci a režiséři"]   # moc krátké
+
     exact = api("search", q="Jan Svěrák")["rows"]                            # přesné jméno: osoba a její tituly napřed
     assert [row["title"] for row in exact][:3] == ["Herci a režiséři", "Jan Svěrák – nejznámější tituly", "Filmy"]
     assert _titles(exact[0]["items"]) == ["Jan Svěrák"]
