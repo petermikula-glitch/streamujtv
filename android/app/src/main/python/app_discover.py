@@ -3058,31 +3058,61 @@ def _real_role(item):
     return not item.get("video")
 
 
-def _person_credits(person_id, department=""):
-    """Filmografie osoby: ``[(role, titul)]`` – jen uvedené tituly a skutečné role (``_real_role``),
-    režie u režiséra první (jinak role první), v každé skupině od nejznámějšího titulu."""
+# Čím osoba je: podle toho se vybírají její tituly. (klíč, nadpis dlaždice, popisek dlaždice, do nadpisu výpisu)
+PERSON_ROLES = (("acting", "Herecké role", "Tituly, ve kterých hraje", "herecké role"),
+                ("directing", "Režie", "Tituly, které režíroval(a)", "režie"),
+                ("writing", "Scénář a předlohy", "Tituly podle scénáře nebo předlohy", "scénář"))
+_ROLE_OF = {"Acting": "acting", "Directing": "directing", "Writing": "writing"}
+_SOURCE_JOBS = ("Novel", "Book", "Author", "Short Story", "Comic Book", "Graphic Novel", "Original Story")
+ROLE_TILE_MIN = 3    # od tolika titulů má jiná role osoby ve výpisu vlastní dlaždici
+
+
+def _guest(item):
+    """Práce na jediném dílu seriálu (hostující režisér nebo scenárista): do filmografie nepatří."""
+    return item.get("media_type") == "tv" and item.get("episode_count") == 1
+
+
+def _person_roles(person_id):
+    """Filmografie osoby rozdělená podle toho, co na titulu dělala: ``{"acting": [(role, titul)],
+    "directing": […], "writing": […]}`` – jen uvedené tituly, skutečné role (``_real_role``) a žádné
+    hostování na jediném dílu; v každé skupině od nejznámějšího titulu."""
     client = _tmdb()
-    directed = [("režie", item) for item in client.directing_credits(person_id)
-                if _released(item) and not set(item.get("genre_ids") or []) & _NOT_FICTION]
-    acted = [(item.get("character") or "", item) for item in client.acting_credits(person_id)
-             if _released(item) and _real_role(item)]
+    fiction = lambda item: not set(item.get("genre_ids") or []) & _NOT_FICTION   # noqa: E731
 
     def known(entry):
         item = entry[1]
         return (-(item.get("vote_count") or 0), -(item.get("popularity") or 0),
                 item.get("release_date") or item.get("first_air_date") or "")
 
-    groups = [sorted(directed, key=known), sorted(acted, key=known)]
-    if department != "Directing" and len(acted) >= len(directed):
-        groups.reverse()               # herec: role první, režie až potom
-    credits, seen = [], set()
-    for group in groups:
-        for role, item in group:
-            key = (item.get("media_type"), item.get("id"))
-            if key not in seen:
-                seen.add(key)
-                credits.append((role, item))
-    return credits
+    roles = {
+        "acting": [(item.get("character") or "", item) for item in client.acting_credits(person_id)
+                   if _released(item) and _real_role(item)],
+        "directing": [("režie", item) for item in client.directing_credits(person_id)
+                      if _released(item) and fiction(item) and not _guest(item)],
+        "writing": [("předloha" if item.get("job") in _SOURCE_JOBS else "scénář", item)
+                    for item in client.writing_credits(person_id)
+                    if _released(item) and fiction(item) and not _guest(item)],
+    }
+    return {name: sorted(credits, key=known) for name, credits in roles.items()}
+
+
+def _person_role(roles, department="", role=""):
+    """Kterou roli výpis ukáže: tu vyžádanou (``role``), jinak tu, kterou je osoba známá (``department``
+    z TMDB: herec, režisér, scenárista), a když v ní nic nemá nebo je známá něčím jiným, tu, ve které
+    má nejvíc titulů."""
+    for wanted in (role, _ROLE_OF.get(department or "")):
+        if wanted and roles.get(wanted):
+            return wanted
+    return max((name for name, _title, _note, _word in PERSON_ROLES), key=lambda name: len(roles.get(name) or []))
+
+
+def _person_credits(person_id, department="", role=""):
+    """Tituly osoby v jedné její roli (``_person_role``): ``[(role, titul)]`` od nejznámějšího.
+
+    Dřív se míchaly herecké role s režií: ve výpisu režiséra byly i filmy, kde si jen zahrál, a u herce
+    i ty, které režíroval. Ostatní role mají ve výpisu vlastní dlaždici (``discover_person``)."""
+    roles = _person_roles(person_id)
+    return roles[_person_role(roles, department, role)]
 
 
 PERSON_SORTER = (("new", "Podle roku (nejnovější)"), ("rating", "Podle hodnocení"))
@@ -3144,6 +3174,9 @@ def discover_person(params):
     """Filmy a seriály jedné osoby (herce, režiséra), které jsou k mání na Přehraj.to nebo v iVysílání –
     nic jiného se neukazuje. Seřazené podle roku, nebo podle hodnocení (``sort``, dlaždice Seřadit).
 
+    Výpis ukazuje tituly v jedné roli osoby (``_person_role``): u herce ty, ve kterých hraje, u režiséra
+    ty, které režíroval. Kdo dělá víc věcí, má pro ostatní role dlaždici (``role`` v parametrech).
+
     Bere se celá očištěná filmografie (``_person_credits``) najednou: co se o dostupnosti ví, je vidět
     hned a správně seřazené; zbytek se ověřuje na pozadí a výpis se sám doplňuje (řádek dole říká,
     kolik titulů zbývá). Dřív se šlo po dvaceti titulech a dál se nedalo, dokud se neověřily."""
@@ -3152,22 +3185,35 @@ def discover_person(params):
         raise api.ApiError("Chybí osoba.")
     offset = api._offset(params)
     sort = params.get("sort") if params.get("sort") in dict(PERSON_SORTER) else PERSON_SORTER[0][0]
-    credits = _person_credits(person_id, params.get("dept") or "")[:PERSON_TITLES]
+    roles = _person_roles(person_id)
+    current = _person_role(roles, params.get("dept") or "", params.get("role") or "")
+    credits = roles[current][:PERSON_TITLES]
     with api._library() as lib:
         state = api._state(lib)
     known = _person_known(credits, state)
     found = _sorted_credits([(role, item) for role, item in credits if _there(known, _credit_kind(item), item)], sort)
     cards = [_credit_card(role, item, state) for role, item in found[offset:offset + PERSON_PAGE]]
-    if offset == 0 and found:
+    if offset == 0:
         base = {key: value for key, value in params.items() if key not in ("offset", "all")}
-        cards.insert(0, api._card("Seřadit", {"type": "filter", "call": "person_sorts", "params": base},
-                                  dict(PERSON_SORTER)[sort], icon="settings:search"))
+        tiles = []
+        if found:
+            tiles.append(api._card("Seřadit", {"type": "filter", "call": "person_sorts", "params": base},
+                                   dict(PERSON_SORTER)[sort], icon="settings:search"))
+        # osoba, která dělá víc věcí (herec a režisér, scenárista…): ostatní role mají vlastní výpis
+        name = params.get("name") or ""
+        for other, title, note, word in PERSON_ROLES:
+            if other != current and len(roles[other]) >= ROLE_TILE_MIN:
+                tiles.append(api._card(title, api._target(
+                    "list", "discover_person", dict({key: value for key, value in base.items() if key != "sort"},
+                                                    role=other), "%s – %s" % (name, word) if name else title),
+                    note, icon="all"))
+        cards = tiles + cards
     more = offset + PERSON_PAGE < len(found)
     following = {"call": "discover_person", "params": dict(params, offset=offset + PERSON_PAGE)} if more else None
     return dict(_checking_note(state), title=params.get("name") or "", items=cards, next=following,
                 count=count_text(len(found), bool(state.get("checking"))),
-                empty="Z filmů a seriálů této osoby teď není nic na Přehraj.to ani v iVysílání." if credits
-                else "TMDB u této osoby neuvádí žádné filmy ani seriály.")
+                empty="Z filmů a seriálů této osoby teď není nic na Přehraj.to ani v iVysílání."
+                if any(roles.values()) else "TMDB u této osoby neuvádí žádné filmy ani seriály.")
 
 
 ACTIONS = {

@@ -2194,7 +2194,8 @@ def test_search_finds_people_and_lists_their_films(api, monkeypatch):
         ("Seriál", "2001 · seriál · režie"), ("Kolja", "1996 · 77 % · film · režie")]   # bez talk show, archivu,
     assert films["items"][2]["badges"] == ["Přehraj.to", "CZ"]                          # hostování a neuvedených
     assert films["items"][1]["target"]["params"]["kind"] == "tv"
-    assert ("Kuky se vrací 2010", 1) in asked and not any("Talk show" in query for query, _page in asked)
+    # režisér: jen co režíroval – film, ve kterém si jen zahrál, se u něj neukazuje (ani neověřuje)
+    assert ("Kuky se vrací 2010", 1) not in asked and not any("Talk show" in query for query, _page in asked)
     sorting = films["items"][0]["target"]
     assert (sorting["type"], sorting["call"]) == ("filter", "person_sorts")
     choices = api("person_sorts", **sorting["params"])["filters"][0]["options"]
@@ -2208,14 +2209,33 @@ def test_search_finds_people_and_lists_their_films(api, monkeypatch):
     discover = app_api.app_discover
     assert discover._name_matches("Tom Hanks", "tom han") and discover._name_matches("Zdeněk Svěrák", "SVERAK")
     assert not discover._name_matches("Avatar Singh", "avatar 2") and not discover._name_matches("Tom Hanks", "")
-    # herec: role první, režie až za nimi
-    acting = {"cast": [{"media_type": "movie", "id": 1, "title": "Role", "release_date": "2001-01-01", "character": "Jan",
-                        "vote_count": 5}],
-              "crew": [{"media_type": "movie", "id": 2, "title": "Režie", "release_date": "2002-01-01", "job": "Director",
-                        "vote_count": 500}]}
-    _fake_tmdb(monkeypatch, {"/person/9/combined_credits": acting})
-    assert [item["title"] for _role, item in discover._person_credits(9, "Acting")] == ["Role", "Režie"]
-    assert [item["title"] for _role, item in discover._person_credits(9, "Directing")] == ["Režie", "Role"]
+    # Výpis ukazuje tituly v roli, kterou je osoba známá; kdo dělá víc věcí, má pro ostatní role dlaždici.
+    def film(number, title, **extra):
+        return dict({"media_type": "movie", "id": number, "title": title, "release_date": "20%02d-01-01" % (number % 30),
+                     "vote_count": 100 - number}, **extra)
+    both = {"cast": [film(n, "Role %d" % n, character="Jan") for n in (1, 2, 3)],
+            "crew": [film(n, "Režie %d" % n, job="Director", department="Directing") for n in (4, 5, 6, 7)]
+            + [film(4, "Režie 4", job="Screenplay", department="Writing"),               # scénář jen ke dvěma: bez dlaždice
+               film(8, "Podle knihy", job="Novel", department="Writing"),
+               film(9, "Pokračování", job="Characters", department="Writing"),          # jen postavy: nepočítá se
+               {"media_type": "tv", "id": 50, "name": "Cizí seriál", "first_air_date": "2010-01-01", "job": "Director",
+                "department": "Directing", "episode_count": 1}]}                         # jeden díl: hostování
+    _fake_tmdb(monkeypatch, {"/person/9/combined_credits": both})
+    _catalogue_search(monkeypatch, {})
+    titles = lambda department, role="": [item["title"] for _role, item in discover._person_credits(9, department, role)]  # noqa: E731
+    assert titles("Acting") == ["Role 1", "Role 2", "Role 3"]               # herec: jen role, žádná režie
+    assert titles("Directing") == ["Režie 4", "Režie 5", "Režie 6", "Režie 7"]   # režisér: jen režie, bez hostování
+    assert titles("Writing") == ["Režie 4", "Podle knihy"]
+    assert [role for role, _item in discover._person_credits(9, "Writing")] == ["scénář", "předloha"]
+    assert titles("Production") == titles("Directing") == titles("")       # jinak známá osoba: kde má nejvíc titulů
+    assert titles("Acting", "directing") == titles("Directing")             # vyžádaná role má přednost
+    listing = api("discover_person", id=9, name="Jan Novák", dept="Acting")
+    assert _titles(listing["items"]) == ["Režie"]                            # nic k mání; režie má vlastní výpis
+    tile = listing["items"][0]
+    assert tile["subtitle"] == "Tituly, které režíroval(a)" and tile["target"] == {
+        "type": "list", "call": "discover_person", "title": "Jan Novák – režie", "poster": True,
+        "params": {"id": 9, "name": "Jan Novák", "dept": "Acting", "role": "directing"}}
+    assert _titles(api("discover_person", **tile["target"]["params"])["items"]) == ["Herecké role"]
 
 
 MANIFEST = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:cenc="urn:mpeg:cenc:2013" xmlns:dashif="https://dashif.org/"

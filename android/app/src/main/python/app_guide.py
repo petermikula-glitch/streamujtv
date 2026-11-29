@@ -31,7 +31,9 @@ Hledání otevřete lupou vlevo nahoře (je na každé obrazovce).
 
 Hledá se najednou ve vašich videích, v iVysílání, na Přehraj.to a (s klíčem TMDB) mezi filmy a seriály. \
 Stačí i jméno herce nebo režiséra, klidně jen příjmení: aplikace nabídne osobu a rovnou její \
-nejznámější tituly; po otevření osoby její filmy a seriály, které jsou k mání (jdou seřadit).
+nejznámější tituly; po otevření osoby její filmy a seriály, které jsou k mání (jdou seřadit). U herce \
+jsou to tituly, ve kterých hraje, u režiséra ty, které režíroval; kdo dělá obojí, má na začátku výpisu \
+dlaždici Režie nebo Herecké role.
 
 Naposledy hledané výrazy si aplikace pamatuje a nabídne je znovu.
 

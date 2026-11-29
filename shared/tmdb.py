@@ -299,6 +299,20 @@ class Tmdb(object):
                       reverse=True)
 
     @_shaped
+    def writing_credits(self, person_id):
+        """Filmy a seriály, na kterých se osoba podílela jako autor: scénář, námět, předloha (stejný dotaz
+        jako ``acting_credits``). Každý titul jednou, s tou prací, která je v odpovědi první."""
+        data = self._get("/person/%d/combined_credits" % person_id)
+        entries = {}
+        for item in data.get("crew") or []:
+            key = item.get("media_type"), item.get("id")
+            if item.get("department") == "Writing" and item.get("job") != "Characters" \
+                    and key[0] in ("movie", "tv") and key[1] and not item.get("adult"):
+                entries.setdefault(key, item)
+        return sorted(entries.values(), key=lambda item: item.get("release_date") or item.get("first_air_date") or "",
+                      reverse=True)
+
+    @_shaped
     def search(self, query, want_series=False):
         """Seznam kandidátů pro ruční výběr: [{id, title, year, orig_title}]."""
         data = self._get("/search/" + ("tv" if want_series else "movie"), query=query,
