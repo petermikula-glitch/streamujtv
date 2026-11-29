@@ -41,6 +41,9 @@ def cache_ttl(path):
     return DEFAULT_TTL
 
 
+TRAILERS = 4   # tolik upoutávek titulu si aplikace nejvýš vezme (první a náhradní)
+
+
 class TmdbError(Exception):
     pass
 
@@ -232,7 +235,8 @@ class Tmdb(object):
     @_shaped
     def extras(self, kind, tmdb_id):
         """Doplňky k titulu jedním dotazem: ``{"names": české a slovenské názvy, "trailer": klíč
-        upoutávky na YouTube | "", "tagline": slogan}``.
+        upoutávky na YouTube | "", "trailers": klíče upoutávek od nejvhodnější (nejvýš ``TRAILERS``),
+        "tagline": slogan}``.
 
         Názvy: přeložené a alternativní pro CZ a SK – soubory na Přehraj.to bývají pojmenované i slovensky
         nebo starším distribučním názvem. Upoutávka: oficiální trailer, nejraději česky nebo slovensky,
@@ -255,8 +259,11 @@ class Tmdb(object):
         # trailer před ukázkou, čeština a slovenština před ostatními, oficiální před neoficiálními
         videos.sort(key=lambda video: (video.get("type") != "Trailer", video.get("iso_639_1") not in ("cs", "sk"),
                                        not video.get("official")))
+        keys = list(dict.fromkeys(video["key"] for video in videos))[:TRAILERS]
         return {"names": list(dict.fromkeys(name for name in names if name)),
-                "trailer": videos[0]["key"] if videos else "", "tagline": (data.get("tagline") or "").strip()}
+                # ``trailers``: i náhradní upoutávky – některá videa YouTube nedovolí přehrát mimo svou aplikaci
+                "trailer": keys[0] if keys else "", "trailers": keys,
+                "tagline": (data.get("tagline") or "").strip()}
 
     def local_titles(self, kind, tmdb_id):
         """Jak se titul jmenuje česky a slovensky (viz ``extras``)."""

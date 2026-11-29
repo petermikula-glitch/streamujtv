@@ -830,9 +830,9 @@ def test_title_page_offers_the_series_similar_titles_cast_and_csfd(api, monkeypa
     actor, second = rows["Hrají"]
     assert (actor["title"], actor["subtitle"]) == ("Miroslav Donutil", "Šebek")
     assert actor["image"] == "https://image.tmdb.org/t/p/h632/d.jpg" and second["image"] == "" and second["wide"]
-    assert actor["target"] == {"type": "list", "call": "discover", "params": {"kind": "movie", "cast": "5"},
-                               "title": "Filmy – Miroslav Donutil", "poster": True}
-    films = api("discover", avail="all", **actor["target"]["params"])        # filmy s hercem
+    assert actor["target"] == {"type": "list", "call": "discover_person", "title": "Miroslav Donutil",   # jeho filmy
+                               "params": {"id": 5, "name": "Miroslav Donutil", "dept": "Acting"}, "poster": True}
+    films = api("discover", avail="all", kind="movie", cast="5")             # (výpis podle herce z TMDB zůstává)
     assert "Dědictví" in _titles(films["items"]) and calls[-1][1]["with_cast"] == "5"
     alone = api("discover_title", kind="movie", id=5, title="Neznámý film", year=2001)
     assert alone["rows"] == []                                               # TMDB nic nedodal: žádné prázdné řady
@@ -2181,37 +2181,28 @@ def test_search_finds_people_and_lists_their_films(api, monkeypatch):
     exact = api("search", q="Jan Svěrák")["rows"]                            # přesné jméno: osoba a její tituly napřed
     assert [row["title"] for row in exact][:3] == ["Herci a režiséři", "Jan Svěrák – nejznámější tituly", "Filmy"]
     assert _titles(exact[0]["items"]) == ["Jan Svěrák"]
-    assert _titles(exact[1]["items"]) == ["Kolja", "Seriál", "Kuky se vrací", "Zobrazit vše"]
+    assert _titles(exact[1]["items"]) == ["Kolja", "Seriál", "Zobrazit vše"]   # co na Přehraj.to není, tu není
     assert exact[1]["items"][0]["subtitle"] == "1996 · 77 % · film · režie"
     assert exact[1]["items"][-1]["target"]["call"] == "discover_person"
 
-    films = api("discover_person", **director["target"]["params"])           # filmografie: jen co je k mání
+    # Filmografie: jen co je k mání, nic dalšího; seřadit jde podle roku (výchozí) nebo hodnocení.
+    films = api("discover_person", **director["target"]["params"])
     assert films["title"] == "Jan Svěrák" and films["next"] is None and "refresh" not in films
+    assert films["count"] == "2 tituly"
     assert [(card["title"], card["subtitle"]) for card in films["items"]] == [
-        ("Seřadit", "Od nejznámějších"), ("Celá filmografie", "Teď: jen na Přehraj.to a v iVysílání"),
-        ("Kolja", "1996 · 77 % · film · režie"), ("Seriál", "2001 · seriál · režie")]
-    assert films["items"][2]["badges"] == ["Přehraj.to", "CZ"] and films["items"][3]["target"]["params"]["kind"] == "tv"
+        ("Seřadit", "Podle roku (nejnovější)"),
+        ("Seriál", "2001 · seriál · režie"), ("Kolja", "1996 · 77 % · film · režie")]   # bez talk show, archivu,
+    assert films["items"][2]["badges"] == ["Přehraj.to", "CZ"]                          # hostování a neuvedených
+    assert films["items"][1]["target"]["params"]["kind"] == "tv"
     assert ("Kuky se vrací 2010", 1) in asked and not any("Talk show" in query for query, _page in asked)
-    everything = api("discover_person", **films["items"][1]["target"]["params"])
-    assert [(card["title"], card["subtitle"]) for card in everything["items"]] == [   # režie první, od nejznámějšího;
-        ("Seřadit", "Od nejznámějších"), ("Jen co je k mání", "Teď: všechny tituly"),   # bez talk show, archivu,
-        ("Kolja", "1996 · 77 % · film · režie"), ("Seriál", "2001 · seriál · režie"),   # hostování a neuvedených
-        ("Kuky se vrací", "2010 · film · vypravěč")]
-    assert everything["items"][4]["badges"] == ["Nenalezeno"]
-    # Seřadit jako u ostatních výpisů: podle roku a podle hodnocení (málo hlasů až za ostatními)
-    sorting = everything["items"][0]["target"]
+    sorting = films["items"][0]["target"]
     assert (sorting["type"], sorting["call"]) == ("filter", "person_sorts")
     choices = api("person_sorts", **sorting["params"])["filters"][0]["options"]
     assert [(option["title"], option["current"]) for option in choices] == [
-        ("Od nejznámějších", True), ("Podle hodnocení", False), ("Podle roku (nejnovější)", False)]
-    newest = api("discover_person", **choices[2]["params"])
-    assert _titles(newest["items"]) == ["Seřadit", "Jen co je k mání", "Kuky se vrací", "Seriál", "Kolja"]
-    assert newest["items"][0]["subtitle"] == "Podle roku (nejnovější)"
-    assert newest["items"][1]["target"]["params"].get("sort") == "new"       # přepnutí výpisu řazení nezahodí
+        ("Podle roku (nejnovější)", True), ("Podle hodnocení", False)]
     rated = api("discover_person", **choices[1]["params"])
-    assert _titles(rated["items"])[2:] == ["Kolja", "Kuky se vrací", "Seriál"]
-    available = api("discover_person", **dict(director["target"]["params"], sort="new"))
-    assert _titles(available["items"]) == ["Seřadit", "Celá filmografie", "Seriál", "Kolja"]   # jen co je k mání
+    assert _titles(rated["items"]) == ["Seřadit", "Kolja", "Seriál"]         # málo hlasů až za ostatními
+    assert rated["items"][0]["subtitle"] == "Podle hodnocení"
     assert "Chybí osoba" in api("discover_person")["error"]
 
     discover = app_api.app_discover
@@ -4119,6 +4110,7 @@ def test_title_page_offers_the_trailer_and_the_whole_description(api, monkeypatc
     assert television["subtitle"] == "" and television["target"]["call"] == "ivys_play"   # krátký název vedle Přehrát
     assert trailer["target"] == {"type": "open", "call": "", "title": "", "params": {     # český trailer má přednost
         "youtube": "cesky",                                                  # přehraje ho aplikace sama a vrátí se
+        "youtube_more": ["anglicky", "teaser1"],                             # náhradní, když YouTube první nedovolí
         "url": "https://www.youtube.com/watch?v=cesky",
         "packages": ["com.google.android.youtube.tv", "com.google.android.youtube"],
         "missing": "Upoutávku se nepodařilo otevřít: v televizi chybí aplikace YouTube."}}
@@ -4821,3 +4813,34 @@ def test_title_page_lists_the_director_first_and_leads_to_his_films(api, monkeyp
                                   "params": {"id": 7, "name": "Jan Hřebejk", "dept": "Directing"}}
     series = {row["title"]: row["items"] for row in api("discover_title", kind="tv", id=77, title="Archa")["rows"]}
     assert [(card["title"], card["subtitle"]) for card in series["Režie"]] == [("Tvůrce Archy", "tvůrce")]
+
+
+def test_person_list_shows_what_is_known_at_once_and_fills_in_the_rest(api, monkeypatch):
+    # Filmografie se bere celá: co se o dostupnosti ví, je vidět hned a seřazené; zbytek se ověřuje
+    # na pozadí a výpis se sám doplňuje (dřív se šlo po dvaceti titulech a dál se nedalo).
+    discover = app_api.app_discover
+    monkeypatch.setattr(discover, "BACKGROUND", True)
+    monkeypatch.setattr(discover, "_ivys_match", lambda kind, names, year: "")
+    api("settings_set", tmdb_key="k" * 32)
+    crew = [{"media_type": "movie", "id": 300 + n, "title": "Film %d" % n, "release_date": "%d-01-01" % (1990 + n),
+             "job": "Director", "vote_average": 5 + n / 10.0, "vote_count": 100 + n} for n in range(30)]
+    _fake_tmdb(monkeypatch, {"/person/9/combined_credits": {"cast": [], "crew": crew}})
+    _catalogue_search(monkeypatch, {"Film %d %d" % (n, 1990 + n): [_web(300 + n, "Film.%d.%d.CZ" % (n, 1990 + n), 6000)]
+                                    for n in range(30) if n % 2})           # liché jsou na Přehraj.to
+    for n in (25, 3):                                                        # o dvou se to už ví
+        discover._remember_availability("movie", 300 + n, 1, "", 1990 + n, {"d": "cz", "q": 1080, "s": 0})
+    first = api("discover_person", id=9, name="Režisér", dept="Directing")
+    assert _titles(first["items"]) == ["Seřadit", "Film 25", "Film 3"]       # hned, nejnovější napřed
+    assert first["refresh"] == discover.VERIFY_REFRESH and first["count"] == "zatím 2 tituly"
+    assert "zbývá ověřit 28" in first["status"]
+    for _ in range(6):                                                       # výpis se obnovuje, ověřování dobíhá
+        thread = discover._VERIFY["thread"]
+        if thread:
+            thread.join(20)
+        listing = api("discover_person", id=9, name="Režisér", dept="Directing")
+        if not listing.get("refresh"):
+            break
+    assert listing["count"] == "15 titulů" and "status" not in listing       # všech patnáct lichých, nic navíc
+    assert _titles(listing["items"])[:4] == ["Seřadit", "Film 29", "Film 27", "Film 25"]
+    rated = api("discover_person", id=9, name="Režisér", dept="Directing", sort="rating")
+    assert _titles(rated["items"])[1:3] == ["Film 29", "Film 27"] and len(rated["items"]) == 16

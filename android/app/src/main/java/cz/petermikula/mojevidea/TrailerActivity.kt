@@ -21,28 +21,40 @@ import org.json.JSONObject
  * rozhraní pro vkládání videí do stránek). Po skončení, nebo po tlačítku Zpět, se obrazovka zavře
  * a člověk je zpátky na stránce titulu; z aplikace YouTube se sám nevrátil.
  *
- * Když vložený přehrávač nejde použít – zařízení nemá WebView, video vkládání nedovoluje, nebo se do
- * chvíle nerozběhne – předá se upoutávka aplikaci YouTube jako dřív (`fallback`).
+ * Některá videa YouTube nedovolí přehrát mimo svou aplikaci: pak se zkusí další upoutávka téhož titulu
+ * (`youtube_more`). Když nejde žádná – nebo zařízení nemá WebView, případně se přehrávač do chvíle
+ * nerozběhne –, aplikace se zeptá: otevřít v aplikaci YouTube, nebo zpět. Dřív se upoutávka předala
+ * aplikaci YouTube sama a člověk se z ní po skončení do Promítárny nevrátil.
  */
 class TrailerActivity : FragmentActivity() {
     private var web: WebView? = null
     private val handler = Handler(Looper.getMainLooper())
     private var started = false      // přehrávání se opravdu rozběhlo
     private var handedOver = false   // upoutávka už byla předána aplikaci YouTube
-    private val giveUp = Runnable { if (!started) fallback() }
+    private var asked = false        // dotaz „otevřít v YouTube?“ už je na obrazovce
+    private var keys = listOf<String>()   // upoutávky titulu: první a náhradní
+    private var index = 0
+    // do chvíle se nerozběhlo nic: připojení je pomalé nebo přehrávač nejde – další videa by dopadla stejně
+    private val giveUp = Runnable { if (!started) ask() }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val key = intent.getStringExtra(EXTRA_KEY).orEmpty()
-        if (!KEY.matches(key)) {
-            fallback()
+        val more = try {
+            JSONObject(intent.getStringExtra(EXTRA_FALLBACK).orEmpty()).optJSONArray("youtube_more")
+        } catch (error: org.json.JSONException) {
+            null
+        }
+        keys = (listOf(intent.getStringExtra(EXTRA_KEY).orEmpty()) +
+            (0 until (more?.length() ?: 0)).map { more!!.optString(it) }).filter { KEY.matches(it) }.distinct()
+        if (keys.isEmpty()) {
+            ask()
             return
         }
         val view = try {
             WebView(this)
         } catch (error: Exception) {   // zařízení bez WebView (nebo se právě aktualizuje)
-            fallback()
+            ask()
             return
         }
         web = view
@@ -62,8 +74,51 @@ class TrailerActivity : FragmentActivity() {
         })
         // Vložený přehrávač chce vědět, kdo ho vkládá: aplikace se hlásí svým jménem balíčku (tak to
         // YouTube pro aplikace předepisuje), nic se nepředstírá.
+        load()
+    }
+
+    private fun load() {
         val origin = "https://$packageName"
-        view.loadDataWithBaseURL(origin, page(key, origin), "text/html", "utf-8", null)
+        web?.loadDataWithBaseURL(origin, page(keys[index], origin), "text/html", "utf-8", null)
+    }
+
+    /** Tohle video nejde (YouTube ho mimo svou aplikaci nepřehraje, nebo neexistuje): zkusit další. */
+    private fun next() {
+        if (started) {
+            finish()   // chyba až během přehrávání: upoutávka končí, zpět na stránku titulu
+            return
+        }
+        if (index + 1 < keys.size) {
+            index += 1
+            handler.removeCallbacks(giveUp)
+            handler.postDelayed(giveUp, START_TIMEOUT_MS)
+            load()
+        } else {
+            ask()
+        }
+    }
+
+    /** V aplikaci to nejde: nabídnout aplikaci YouTube – s tím, že se z ní člověk sám nevrátí. */
+    private fun ask() {
+        if (asked || handedOver || isFinishing || isDestroyed) return
+        asked = true
+        handler.removeCallbacks(giveUp)
+        web?.loadUrl("about:blank")
+        var chosen = false
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Upoutávku se nepodařilo přehrát v aplikaci")
+            .setMessage("YouTube ji nejspíš dovolí pustit jen ve své aplikaci. Z aplikace YouTube se zpátky " +
+                "vrátíte tlačítkem Zpět (někdy vícekrát) nebo přes Domů.")
+            .setPositiveButton("Otevřít v YouTube") { _, _ ->
+                chosen = true
+                fallback()
+            }
+            .setNegativeButton("Zpět") { _, _ ->
+                chosen = true
+                finish()
+            }
+            .setOnDismissListener { if (!chosen && !isFinishing) finish() }
+            .showStyled()
     }
 
     private inner class Bridge {
@@ -82,13 +137,17 @@ class TrailerActivity : FragmentActivity() {
             }
         }
 
+        /** `code` −1: přehrávač YouTube se vůbec nenačetl (další video by dopadlo stejně). */
         @JavascriptInterface
         fun error(code: Int) {
-            handler.post { if (!isFinishing && !isDestroyed) fallback() }
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (code == -1) ask() else next()
+            }
         }
     }
 
-    /** Vložený přehrávač to nezvládl: upoutávku otevře aplikace YouTube (jako dřív) a obrazovka se zavře. */
+    /** Uživatel si to vybral: upoutávku otevře aplikace YouTube a tahle obrazovka se zavře. */
     private fun fallback() {
         if (handedOver || isFinishing) return
         handedOver = true
@@ -125,7 +184,7 @@ class TrailerActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         web?.onResume()
-        if (web != null && !started && !handedOver) handler.postDelayed(giveUp, START_TIMEOUT_MS)
+        if (web != null && !started && !handedOver && !asked) handler.postDelayed(giveUp, START_TIMEOUT_MS)
     }
 
     override fun onDestroy() {
@@ -142,7 +201,7 @@ class TrailerActivity : FragmentActivity() {
     companion object {
         private const val EXTRA_KEY = "trailer_key"
         private const val EXTRA_FALLBACK = "trailer_fallback"
-        private const val START_TIMEOUT_MS = 15000L   // do té doby se musí rozběhnout, jinak převezme aplikace YouTube
+        private const val START_TIMEOUT_MS = 15000L   // do té doby se musí rozběhnout, jinak se aplikace zeptá, co dál
         private const val PLAYING = 1
         private const val ENDED = 0
         private val KEY = Regex("[A-Za-z0-9_-]{6,20}")   // označení videa na YouTube

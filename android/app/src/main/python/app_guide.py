@@ -64,7 +64,7 @@ Přehrát – pustí nejlepší verzi podle vašich předvoleb; na tlačítku je
 popisem, o který soubor jde.
 Stáhnout na disk – uloží tutéž verzi na disk.
 V iVysílání – když je titul i tam.
-Upoutávka – přehraje se v aplikaci a po skončení se vrátí sem.
+Upoutávka – přehraje se v aplikaci a po skončení se vrátí sem. Když YouTube video mimo svou aplikaci nedovolí, zkusí se jiná upoutávka téhož titulu; když nejde žádná, aplikace se zeptá, jestli ji otevřít v YouTube.
 Více o filmu – celý popis, režie, obsazení.
 Do oblíbených – přidá titul do sekce Oblíbené.
 Další – Hledat ručně a Jazyk a kvalita u tohoto filmu (nebo seriálu): nastavení jen pro tento titul.

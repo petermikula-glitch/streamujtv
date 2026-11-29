@@ -1842,6 +1842,8 @@ def _extra_actions(params, kind, info, detail):
                 # ``youtube``: aplikace upoutávku přehraje sama ve vloženém přehrávači YouTube a po konci
                 # se vrátí na stránku titulu; adresa a aplikace YouTube jsou záloha, kdyby to nešlo
                 "youtube": key,
+                # náhradní upoutávky: když YouTube první nedovolí přehrát v aplikaci, zkusí se další
+                "youtube_more": [other for other in extras.get("trailers") or [] if other != key],
                 "url": "https://www.youtube.com/watch?v=" + key, "packages": list(YOUTUBE_APPS),
                 "missing": "Upoutávku se nepodařilo otevřít: v televizi chybí aplikace YouTube."}}})
     about = _about(info, detail, extras, kind)
@@ -1883,10 +1885,9 @@ def _related_rows(kind, params, info, state):
     crew = [api._card(person["name"], api._target(
         "list", "discover_person", {"id": person["id"], "name": person["name"], "dept": "Directing"}, person["name"]),
         person["role"], person["photo"], wide=not person["photo"], icon="movies") for person in directors]
-    cast = [api._card(person["name"], api._target("list", "discover", {"kind": "movie", "cast": str(person["id"])},
-                                                  "Filmy – %s" % person["name"]),
-                      person["character"], person["photo"], wide=not person["photo"], icon="movies")
-            for person in people]
+    cast = [api._card(person["name"], api._target(
+        "list", "discover_person", {"id": person["id"], "name": person["name"], "dept": "Acting"}, person["name"]),
+        person["character"], person["photo"], wide=not person["photo"], icon="movies") for person in people]
     if crew or cast:
         rows.append({"title": "Režie a herci" if crew and cast else "Režie" if crew else "Hrají", "items": crew + cast})
     try:
@@ -3006,20 +3007,22 @@ def people_rows(query, state):
             credits = _person_credits(first["id"], first.get("known_for_department") or "")
         except (TmdbError, api.ApiError):
             credits = []
-        credits = credits[:PERSON_ROW]
         if credits:
-            with api._library() as lib:
-                for kind in ("movie", "tv"):
-                    _mark_known(state, _known(lib, kind, [item["id"] for _role, item in credits
-                                                          if _credit_kind(item) == kind]))
-            # co je k mání, jde dopředu; jinak pořadí podle známosti
-            credits.sort(key=lambda entry: not state.get("available", {}).get(
-                "%s:%s" % (_credit_kind(entry[1]), entry[1]["id"])))
-            cards = [_credit_card(role, item, state) for role, item in credits]
+            lead = credits[:PERSON_ROW * 2]
+            # dostupnost, jak ji aplikace zná; co ještě nezná, se zařadí k ověření (příště už to ví)
+            known = _person_known(lead, dict(state, checking=set(), unverified=0))
+            _mark_known(state, known)
+
+            def place(entry):
+                record = known.get("%s:%s" % (_credit_kind(entry[1]), entry[1]["id"]))
+                return 0 if record and (record["n"] or record["iv"]) else 2 if record else 1
+            # co je k mání, jde dopředu, pak tituly, o kterých se to ještě neví; co k mání není, se neukazuje
+            shown = sorted((entry for entry in lead if place(entry) < 2), key=place)[:PERSON_ROW]
+            cards = [_credit_card(role, item, state) for role, item in shown]
             cards.append(api._card("Zobrazit vše", api._target(
                 "list", "discover_person", {"id": first["id"], "name": first["name"],
                                             "dept": first.get("known_for_department") or ""}, first["name"]),
-                "Celá filmografie, jen co je k mání", icon="all"))
+                "Co je k mání; seřadit podle roku nebo hodnocení", icon="all"))
             rows.append({"title": "%s – nejznámější tituly" % first["name"], "items": cards})
     return rows, exact
 
@@ -3082,8 +3085,9 @@ def _person_credits(person_id, department=""):
     return credits
 
 
-PERSON_SORTER = (("known", "Od nejznámějších"), ("rating", "Podle hodnocení"), ("new", "Podle roku (nejnovější)"))
+PERSON_SORTER = (("new", "Podle roku (nejnovější)"), ("rating", "Podle hodnocení"))
 PERSON_VOTES = 30    # hodnocení od méně hlasujících nic neříká: takové tituly jdou při řazení až za ostatní
+PERSON_TITLES = 200  # tolik titulů filmografie (od nejznámějších) se nejvýš prochází a ověřuje
 
 
 def person_sorts(params):
@@ -3092,72 +3096,78 @@ def person_sorts(params):
 
 
 def _sorted_credits(credits, sort):
-    """Filmografie v pořadí, které si uživatel vybral; bez volby zůstává od nejznámějších titulů."""
+    """Filmografie podle roku uvedení (nejnovější napřed), nebo podle hodnocení."""
     if sort == "rating":
         return sorted(credits, key=lambda entry: ((entry[1].get("vote_count") or 0) >= PERSON_VOTES,
                                                   _percent(entry[1]), entry[1].get("vote_count") or 0), reverse=True)
-    if sort == "new":
-        return sorted(credits, key=lambda entry: entry[1].get("release_date") or entry[1].get("first_air_date") or "",
-                      reverse=True)
-    return credits
+    return sorted(credits, key=lambda entry: entry[1].get("release_date") or entry[1].get("first_air_date") or "",
+                  reverse=True)
+
+
+def _person_known(credits, state):
+    """Co se ví o dostupnosti titulů filmografie; co se neví, zařadí k ověření na pozadí (po dávkách, od
+    nejznámějších titulů – výpis se mezitím obnovuje a doplňuje). Stav je ve ``state["checking"]``
+    a ``state["unverified"]`` jako u výpisů Objevuj. Vrací ``{"movie:11": záznam}``."""
+    checking = state.setdefault("checking", set())
+    state.setdefault("unverified", 0)
+    now = time.time()
+    with _VERIFY_LOCK:
+        failed = dict(_VERIFY["failed"])
+    known = {}
+    for kind in ("movie", "tv"):
+        items = [item for _role, item in credits if _credit_kind(item) == kind]
+        if not items:
+            continue
+        with api._library() as lib:
+            found = _known(lib, kind, [item["id"] for item in items])
+        todo = [item for item in items if not _fresh(found, "%s:%s" % (kind, item["id"]))]
+        if BACKGROUND:
+            # co se nedávno ověřit nepovedlo, se chvíli nechává být (jinak by se výpis obnovoval donekonečna)
+            ready = [item for item in todo if failed.get((kind, item["id"]), 0) <= now]
+            unknown = [item for item in ready if "%s:%s" % (kind, item["id"]) not in found]
+            stale = [item for item in ready if "%s:%s" % (kind, item["id"]) in found]
+            batch = unknown[:SORT_VERIFY] + stale[:SORT_VERIFY]
+            pending = {"%s:%s" % key for key in _verify_later(kind, batch, state)}
+            checking.update(key for key in pending if key not in found)
+            checking.update("%s:%s" % (kind, item["id"]) for item in unknown[SORT_VERIFY:])   # přijdou na řadu
+            state["rechecking"] = state.get("rechecking", 0) + len([key for key in pending if key in found])
+        elif todo:
+            found.update(_check_available(kind, todo, state) or {})
+        state["unverified"] += len([item for item in todo if "%s:%s" % (kind, item["id"]) not in found
+                                    and "%s:%s" % (kind, item["id"]) not in checking])
+        _mark_known(state, found)
+        known.update(found)
+    return known
 
 
 def discover_person(params):
-    """Filmy a seriály jedné osoby – jen ty, které jsou k mání na Přehraj.to nebo v iVysílání.
+    """Filmy a seriály jedné osoby (herce, režiséra), které jsou k mání na Přehraj.to nebo v iVysílání –
+    nic jiného se neukazuje. Seřazené podle roku, nebo podle hodnocení (``sort``, dlaždice Seřadit).
 
-    Filmografie je očištěná (``_person_credits``) a řazená od nejznámějších titulů, nebo podle
-    hodnocení či roku (``sort``, dlaždice Seřadit). Dostupnost se
-    ověřuje stejně jako u výpisů Objevuj: neověřený titul se neukáže, ověří se na pozadí a výpis se
-    plní postupně; dál než na část, která se ověřuje, se nejde. S ``all`` se ukáže celá filmografie
-    (se štítky tam, kde už se dostupnost ví)."""
+    Bere se celá očištěná filmografie (``_person_credits``) najednou: co se o dostupnosti ví, je vidět
+    hned a správně seřazené; zbytek se ověřuje na pozadí a výpis se sám doplňuje (řádek dole říká,
+    kolik titulů zbývá). Dřív se šlo po dvaceti titulech a dál se nedalo, dokud se neověřily."""
     person_id = int(params.get("id") or 0)
     if not person_id:
         raise api.ApiError("Chybí osoba.")
     offset = api._offset(params)
-    everything = bool(params.get("all"))
     sort = params.get("sort") if params.get("sort") in dict(PERSON_SORTER) else PERSON_SORTER[0][0]
-    credits = _sorted_credits(_person_credits(person_id, params.get("dept") or ""), sort)
+    credits = _person_credits(person_id, params.get("dept") or "")[:PERSON_TITLES]
     with api._library() as lib:
         state = api._state(lib)
-    window = credits[offset:offset + PERSON_PAGE]
-    checking = state.setdefault("checking", set())
-    state.setdefault("unverified", 0)
-    known = {}
-    for kind in ("movie", "tv"):
-        items = [item for _role, item in window if _credit_kind(item) == kind]
-        if not items:
-            continue
-        if everything or BACKGROUND:
-            with api._library() as lib:
-                found = _known(lib, kind, [item["id"] for item in items])
-            if not everything:
-                todo = [item for item in items if not _fresh(found, "%s:%s" % (kind, item["id"]))]
-                pending = {"%s:%s" % key for key in _verify_later(kind, todo, state)}
-                checking.update(key for key in pending if key not in found)
-                state["rechecking"] = state.get("rechecking", 0) + len([key for key in pending if key in found])
-                state["unverified"] += len([item for item in todo if "%s:%s" % (kind, item["id"]) not in found
-                                            and "%s:%s" % (kind, item["id"]) not in pending])
-        else:
-            found = _check_available(kind, items, state)
-            state["unverified"] += len([item for item in items if "%s:%s" % (kind, item["id"]) not in found])
-        _mark_known(state, found)
-        known.update(found)
-    cards = [_credit_card(role, item, state) for role, item in window
-             if everything or _there(known, _credit_kind(item), item)]
-    if offset == 0 and credits:
+    known = _person_known(credits, state)
+    found = _sorted_credits([(role, item) for role, item in credits if _there(known, _credit_kind(item), item)], sort)
+    cards = [_credit_card(role, item, state) for role, item in found[offset:offset + PERSON_PAGE]]
+    if offset == 0 and found:
         base = {key: value for key, value in params.items() if key not in ("offset", "all")}
-        cards.insert(0, api._card(
-            "Jen co je k mání" if everything else "Celá filmografie",
-            api._target("list", "discover_person", base if everything else dict(base, all=1), params.get("name") or ""),
-            "Teď: všechny tituly" if everything else "Teď: jen na Přehraj.to a v iVysílání", icon="settings:search"))
-        # řazení jako u ostatních výpisů Objevuj: vždy první dlaždice
-        cards.insert(0, api._card("Seřadit", {"type": "filter", "call": "person_sorts",
-                                              "params": dict(base, **({"all": 1} if everything else {}))},
+        cards.insert(0, api._card("Seřadit", {"type": "filter", "call": "person_sorts", "params": base},
                                   dict(PERSON_SORTER)[sort], icon="settings:search"))
-    more = offset + PERSON_PAGE < len(credits) and not checking
+    more = offset + PERSON_PAGE < len(found)
     following = {"call": "discover_person", "params": dict(params, offset=offset + PERSON_PAGE)} if more else None
     return dict(_checking_note(state), title=params.get("name") or "", items=cards, next=following,
-                empty="TMDB u této osoby neuvádí žádné filmy ani seriály.")
+                count=count_text(len(found), bool(state.get("checking"))),
+                empty="Z filmů a seriálů této osoby teď není nic na Přehraj.to ani v iVysílání." if credits
+                else "TMDB u této osoby neuvádí žádné filmy ani seriály.")
 
 
 ACTIONS = {
