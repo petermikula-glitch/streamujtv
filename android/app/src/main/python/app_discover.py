@@ -51,6 +51,8 @@ ONLY_PAGES = 3                   # výpis „jen dostupné“: jedno načtení =
 SORT_PAGES = 15                  # seřazený výpis: tolik stránek TMDB v původním pořadí se seřadí (stejný výběr)
 SORT_WINDOW = 60                 # … a tolik karet z něj na jedno načtení
 SORT_VERIFY = 40                 # neověřených titulů seřazeného výpisu se najednou zařadí k ověření nejvýš tolik
+FAR_AFTER = 60                   # tituly výpisu za touto pozicí se ověřují pomaleji (šetří Přehraj.to)
+FAR_GAP = 3.0                    # … po každé jejich dávce se tolik sekund počká
 NEWEST_PAGES = 3                 # výběr podle země, žánru nebo roku: navíc tolik stránek nejnovějších titulů
 SEARCH_RETRY_WAIT = 2.5          # po dočasné chybě hledání se tolik sekund počká a zkusí se to jednou znovu
 SEARCH_HOLD = 20                 # tolik sekund po hledání, na které někdo čeká, ověřování na pozadí nezačíná další dávku
@@ -289,9 +291,10 @@ def _quick_play(lib, state, entry, card):
 
 def _downloaded(lib, state, choice):
     """Stažený soubor titulu (``movie:<id>`` nebo díl ``tv:<id>:<řada>:<díl>``), který je na disku."""
+    wrong = wrong_versions(choice, lib)        # co uživatel označil „jiný obsah“, se nepouští ani z disku
     for vid, item in (state.get("downloads") or {}).items():
         if item.get("state") == "done" and os.path.exists(item.get("path") or "") \
-                and lib.get_kv(api.ART_PREFIX + vid) == choice:
+                and lib.get_kv(api.ART_PREFIX + vid) == choice and vid not in wrong:
             return vid
     return ""
 
@@ -307,11 +310,31 @@ def discover_series_play(params):
         last = lib.get_kv("last_season:%s" % tmdb_id)
     _rows, play, _focus = _series_rows(params, state, last)
     if not play:
-        raise api.ApiError("Díly tohoto seriálu se nepodařilo zjistit. Zkuste „Vybrat díl“ v nabídce karty.")
+        raise api.ApiError("Díly tohoto seriálu se nepodařilo zjistit. Zkuste „Otevřít řady a díly“ v nabídce karty.")
+    if state.get("series_end") == "unknown":
+        # další řadu se nepodařilo načíst: nepouštět potichu první díl
+        raise api.ApiError("Další díl se teď nepodařilo zjistit (TMDB neodpovídá). Zkuste to za chvíli, "
+                           "nebo zvolte „Otevřít řady a díly“ v nabídce karty.")
+    if state.get("series_end") == "done":
+        with api._library() as lib:
+            _series_done(lib, tmdb_id)
+        raise api.ApiError("Tento seriál máte dokoukaný – z Rozkoukaných zmizel.\n\nZnovu ho pustíte ze stránky "
+                           "seriálu (Oblíbené, Objevuj nebo Hledat).")
     request = dict(play["target"]["params"])
     for key in ("restart", "fresh", "online"):
         if params.get(key):
             request[key] = params[key]
+    vid = state.get("series_vid")
+    if vid and not params.get("restart"):
+        # Rozkoukaný díl pokračuje v tom souboru, který se sledoval (i když se pustil z hledání a podle
+        # předvoleb by teď vyšla jiná verze – ta by začala od začátku).
+        choice = "tv:%s:%s:%s" % (tmdb_id, request.get("season"), request.get("episode"))
+        try:
+            stream = api.play({"vid": vid, "choice": choice, "resume": True})
+            stream["choice"] = choice
+            return stream
+        except api.ApiError:
+            pass                    # soubor už není: běžná cesta najde jinou verzi
     return discover_episode_play(request)
 
 
@@ -633,7 +656,7 @@ def _item_names(item):
         int(date[:4]) if date[:4].isdigit() else 0
 
 
-def _count_versions(kind, tmdb_id, names, year, state, client, gentle=False):
+def _count_versions(kind, tmdb_id, names, year, state, client, gentle=False, was_found=False):
     """Kolik verzí titulu je na Přehraj.to (u seriálu: kolik jeho dílů se našlo) a jejich souhrn
     (``_summary``). Když se pod českým a původním názvem nenajde nic, zkusí se ještě slovenský a další
     názvy z TMDB. ``gentle``: nikdo na výsledek nečeká, dotazy jdou pomalu (viz ``GENTLE_PACE``)."""
@@ -644,7 +667,10 @@ def _count_versions(kind, tmdb_id, names, year, state, client, gentle=False):
         return [version for version in versions if not version["short"]]
 
     found = search(names)
-    if not found and not gentle:
+    # ``was_found``: titul se dřív našel – třeba právě jen pod slovenským názvem. Nové ověření ho proto
+    # hledá stejně důkladně; jinak by plnění na pozadí (bez dalších názvů) napočítalo „nenašlo se“
+    # a titul by z výpisů zmizel, i když na Přehraj.to pořád je.
+    if not found and (not gentle or was_found):
         # Další názvy (slovenský…) jen u výpisu, na který člověk čeká. Při plnění seznamu na pozadí
         # by u každého nenalezeného titulu zdvojnásobily počet dotazů – a Přehraj.to jich za hodinu
         # snese jen omezeně; stránka titulu je při otevření zkusí sama.
@@ -698,7 +724,8 @@ def _check_available(kind, items, state, gentle=False, patient=False):
             searched = False               # hledalo se teď na Přehraj.to? (jinak je ``count`` dřívější údaj)
             if count is None and not paused("prehrajto"):
                 try:
-                    count, summary = _count_versions(kind, item["id"], names, year, state, client, gentle)
+                    count, summary = _count_versions(kind, item["id"], names, year, state, client, gentle,
+                                                     was_found=bool(entry and entry["n"]))
                     extra.update(summary)
                     searched = True
                     if not count and entry and entry["n"] and _distrust():
@@ -771,6 +798,7 @@ def _verify_loop(state):
             batch = [entry for entry in _VERIFY["queue"] if entry[0][0] == kind][:CHECK_WORKERS]
             _VERIFY["queue"] = [entry for entry in _VERIFY["queue"] if entry not in batch]
             _VERIFY["active"] = {key for key, _item in batch}
+        paused_before = search_paused()
         try:
             known = _check_available(kind, [item for _key, item in batch], state, patient=True)
         except Exception:   # vlákno na pozadí nesmí spadnout: neověřené tituly se jen chvíli nezkoušejí
@@ -786,11 +814,24 @@ def _verify_loop(state):
             # Co se ověřit nepodařilo – i titul, o kterém se už něco ví –, se chvíli nezkouší: jinak
             # by ho otevřený výpis řadil do fronty znovu při každém obnovení. Když Přehraj.to dotazy
             # odmítá (nebo se jeho výsledku zatím nevěří), čeká se, až to pomine.
-            again = time.time() + max(CHECK_PAUSE, limited(), _distrust())
+            again = max(CHECK_PAUSE, limited(), _distrust())
+            strikes = _VERIFY.setdefault("strikes", {})
             for key, _item in batch:
-                if not _fresh(known, "%s:%s" % key):
-                    _VERIFY["failed"][key] = again
+                if _fresh(known, "%s:%s" % key):
+                    strikes.pop(key, None)
+                    continue
+                if not paused_before:
+                    # Služba odpovídala a titul se přesto neověřil: příště se zkusí později a později
+                    # (2, 4, 8… minut, nejvýš hodinu). Jeden titul, jehož hledání vždy spadne, tak
+                    # nezastavuje ověřování celého výpisu při každém jeho otevření.
+                    strikes[key] = min(int(strikes.get(key) or 0) + 1, 6)
+                _VERIFY["failed"][key] = time.time() + again * 2 ** max(0, int(strikes.get(key) or 1) - 1)
+            far = _VERIFY.setdefault("far", set())
+            distant = bool(batch) and all(key in far for key, _item in batch)
+            far.difference_update(key for key, _item in batch)
             _VERIFY["active"] = set()
+        if distant:
+            time.sleep(FAR_GAP)   # tituly z hloubi výpisu, na které se zatím nikdo nedívá: bez spěchu
 
 
 def _missing(known, kind, item):
@@ -1144,15 +1185,24 @@ def _collect_sorted(params, state, sort):
     unknown = [item for item in todo if "%s:%s" % (kind, item["id"]) not in known]
     stale = [item for item in todo if "%s:%s" % (kind, item["id"]) in known]
     waiting = [item for item in unknown if failed.get((kind, item["id"]), 0) <= now]
+    # i zastaralé údaje jen ty, které se zrovna nemají nechat být (jinak by prvních pár neúspěšných
+    # blokovalo přeověření všech dalších)
+    stale = [item for item in stale if failed.get((kind, item["id"]), 0) <= now]
     batch = waiting[:SORT_VERIFY] + stale[:SORT_VERIFY]
     if BACKGROUND:
+        # co je ve výpisu hluboko (za prvními pár stránkami), se ověřuje pomaleji
+        place = {item["id"]: index for index, item in enumerate(unique)}
+        with _VERIFY_LOCK:
+            _VERIFY.setdefault("far", set()).update(
+                (kind, item["id"]) for item in batch if place.get(item["id"], 0) >= FAR_AFTER)
         pending = {"%s:%s" % key for key in _verify_later(kind, batch, state)}
         checking.update(key for key in pending if key not in known)
         checking.update("%s:%s" % (kind, item["id"]) for item in waiting[SORT_VERIFY:])   # přijdou na řadu
         state["rechecking"] = state.get("rechecking", 0) + len([key for key in pending if key in known])
     elif batch:
         known.update(_check_available(kind, batch, state) or {})
-    state["unverified"] += len([item for item in unknown if "%s:%s" % (kind, item["id"]) not in checking])
+    state["unverified"] += len([item for item in unknown if "%s:%s" % (kind, item["id"]) not in checking
+                                and "%s:%s" % (kind, item["id"]) not in known])
     _mark_known(state, known)
     found = [item for item in unique if _there(known, kind, item)
              and (not params.get("dub") or _dubbed(known, kind, item))]
@@ -2050,6 +2100,8 @@ def _series_rows(params, state, last=None):
     client = _tmdb()
     tmdb_id = int(params["id"])
     title = params.get("title") or ""
+    state.pop("series_end", None)
+    state.pop("series_vid", None)
     with api._library() as lib:
         history = series_history(lib, "tv:%s" % tmdb_id, state)
     if history:
@@ -2062,11 +2114,13 @@ def _series_rows(params, state, last=None):
         start = max(0, min(numbers.index(int(last)) + 2, len(seasons)) - SEASON_ROWS)
     shown = seasons[start:start + SEASON_ROWS]
     rows, order = [], []
+    complete = bool(seasons) and bool(shown) and shown[-1] is seasons[-1]   # je vidět až do konce seriálu?
     for season in shown:
         try:
             episodes = client.season_episodes(tmdb_id, season["number"])
         except TmdbError:
             episodes = {}
+            complete = False        # řadu se nepodařilo načíst: co následuje, není jisté
         if not episodes:
             continue
         numbers = sorted(episodes, key=int)
@@ -2105,10 +2159,16 @@ def _series_rows(params, state, last=None):
         unfinished, watched = [], [later[0] - 1] if later else watched
     if unfinished:
         chosen, verb = order[unfinished[-1]], "Pokračovat"
+        state["series_vid"] = chosen[1]
     elif watched and watched[-1] + 1 < len(order):
         chosen, verb = order[watched[-1] + 1], "Přehrát další díl"
     else:
         chosen, verb = order[0], "Přehrát"
+        if watched and watched[-1] == len(order) - 1:
+            # po posledním zhlédnutém dílu už nic nenásleduje: seriál je dokoukaný – pokud je vidět
+            # až do konce; jinak se další řada jen nepodařila načíst
+            state["series_end"] = "done" if complete else "unknown"
+            verb = "Přehrát znovu od začátku" if complete else verb
     card = chosen[0]
     target = dict(card["target"], params=dict(card["target"]["params"], resume=True)) if unfinished else card["target"]
     return rows, {"title": verb, "subtitle": card["title"], "target": target}, chosen[2]
@@ -2202,15 +2262,17 @@ WRONG_PREFIX = "wrong:"   # + volba titulu („movie:603“, „tv:1399:1:5“):
 WRONG_KEEP = 200          # tolik takových verzí si titul pamatuje nejvýš
 
 
-def wrong_versions(choice):
+def wrong_versions(choice, lib=None):
     """Verze titulu (``choice``), u kterých uživatel řekl „tohle není ten film / díl“."""
     if not choice:
         return set()
-    with api._library() as lib:
-        try:
-            wrong = json.loads(lib.get_kv(WRONG_PREFIX + choice) or "[]")
-        except ValueError:
-            wrong = []
+    if lib is None:
+        with api._library() as opened:
+            return wrong_versions(choice, opened)
+    try:
+        wrong = json.loads(lib.get_kv(WRONG_PREFIX + choice) or "[]")
+    except ValueError:
+        wrong = []
     return {str(vid) for vid in wrong} if isinstance(wrong, list) else set()
 
 
@@ -2427,7 +2489,7 @@ def _searched_next_episode(lib, video, state):
                       _version_card(versions[0], state)["target"], auto=True)
 
 
-def _tmdb_next_episode(lib, choice, state, early=False):
+def _tmdb_next_episode(lib, choice, state, early=False, last=0):
     """Další díl seriálu z Objevuj: stejná řada, nebo první díl následující. Když další díl není
     (dokoukaný poslední díl poslední řady), seriál zmizí z Rozkoukaných – jen po dokoukání, ne když se
     přehrávač ptá předem (``early``)."""
@@ -2436,9 +2498,13 @@ def _tmdb_next_episode(lib, choice, state, early=False):
     if not info or not season.isdigit() or not episode.isdigit():
         return None
     client = _tmdb()
-    season, episode = int(season), int(episode)
-    following, episodes = (season, episode + 1), client.season_episodes(int(tmdb_id), season)
-    if str(episode + 1) not in episodes:
+    # ``last``: poslední díl v souboru s víc díly („S01E01-E02“) – pokračuje se až po něm
+    season, episode = int(season), max(int(episode), int(last or 0))
+    episodes = client.season_episodes(int(tmdb_id), season)
+    # další díl podle číslování TMDB (čísla nemusejí jít po jedné)
+    later = sorted(int(number) for number in episodes if str(number).isdigit() and int(number) > episode)
+    following = (season, later[0] if later else episode + 1)
+    if not later:
         if not any(item["number"] == season + 1 for item in client.seasons(int(tmdb_id))):
             if not early:
                 _series_done(lib, tmdb_id)
@@ -2511,7 +2577,8 @@ def play_next(params):
             if choice.startswith("tv:"):
                 # další díl se vybírá podle předvoleb seriálu, pokud nějaké vlastní má
                 return {"next": _tmdb_next_episode(lib, choice, api._title_state(lib, state, choice),
-                                                   early=bool(params.get("early")))}
+                                                   early=bool(params.get("early")),
+                                                   last=int((video or {}).get("episode_end") or 0))}
             if video and video["kind"] == "episode" and video["episode"]:
                 found = _catalogue_next_episode(lib, video, state)
                 gap = _missing_between(video, found[0]) if found else None
@@ -2560,8 +2627,13 @@ def series_aliases(lib):
     for tmdb_id in _recent_series(lib):
         info = _title_info(lib, "tv", tmdb_id) or {}
         for name in (info.get("title"), info.get("orig")):
-            if name:
-                aliases.setdefault("show:" + nameparser.show_key(name), "tv:%s" % tmdb_id)
+            if not name:
+                continue
+            key = "show:" + nameparser.show_key(name)
+            meta = lib.get_meta(key) or {}
+            if meta.get("tmdb_id") and str(meta["tmdb_id"]) != str(tmdb_id):
+                continue            # stejně pojmenovaný, ale jiný seriál (remake): neslučovat
+            aliases.setdefault(key, "tv:%s" % tmdb_id)
     return aliases
 
 
@@ -2571,7 +2643,8 @@ def _episode_of(lib, video):
     if len(parts) == 4 and parts[2].isdigit() and parts[3].isdigit():
         return int(parts[2]), int(parts[3])
     if video.get("kind") == "episode" and video.get("episode"):
-        return int(video.get("season") or 1), int(video["episode"])
+        season = video.get("season")
+        return int(1 if season is None else season), int(video["episode"])   # řada 0 = speciály, ne první řada
     return None
 
 
@@ -2588,11 +2661,14 @@ def series_history(lib, key, state, aliases=None, limit=400):
         if not place:
             continue
         seen = video["id"] in state["watched"]
-        entry = found.setdefault(place, {"vid": video["id"], "played": video.get("last_played") or 0,
-                                         "watched": seen, "resume": False})
-        if seen and not entry["watched"]:
-            entry.update(vid=video["id"], watched=True)   # zhlédnutá verze má přednost
-        entry["played"] = max(entry["played"], video.get("last_played") or 0)
+        # soubor s víc díly („S01E01-E02“) platí pro všechny své díly
+        last = max(place[1], int(video.get("episode_end") or 0))
+        for number in range(place[1], min(last, place[1] + 5) + 1):
+            entry = found.setdefault((place[0], number), {"vid": video["id"], "played": video.get("last_played") or 0,
+                                                          "watched": seen, "resume": False})
+            if seen and not entry["watched"]:
+                entry.update(vid=video["id"], watched=True)   # zhlédnutá verze má přednost
+            entry["played"] = max(entry["played"], video.get("last_played") or 0)
     for entry in found.values():
         entry["resume"] = not entry["watched"] and bool(state["resume"].get(entry["vid"]))
     return found
@@ -2603,6 +2679,7 @@ def next_up_entries(lib, state, limit=10):
     karta rovnou další díl (``page`` False), u seriálu z Objevuj karta jeho stránky (``page`` True, stránka
     sama nabídne díl, kterým se pokračuje). ``time`` je, kdy se hrál dokoukaný díl; ``key`` viz ``series_key``."""
     entries, seen = [], set()
+    aliases = series_aliases(lib)
     hidden = {meta["key"] for meta in lib.hidden_progress()}   # seriály, u kterých si uživatel další díly nepřál
     for video in lib.history_videos(limit=40, include_search=True):
         if video["kind"] != "episode" or not video["episode"] or video["meta_key"] in seen:
@@ -2610,6 +2687,8 @@ def next_up_entries(lib, state, limit=10):
         seen.add(video["meta_key"])      # rozhoduje naposledy přehraný díl seriálu
         if video["id"] not in state["watched"] or video["meta_key"] in hidden:
             continue
+        if series_key(lib, video, aliases).startswith("tv:"):
+            continue                     # seriál z Objevuj má vlastní kartu (níž): ne dvě vedle sebe
         found = _catalogue_next_episode(lib, video, state)
         if found and found[0]["id"] not in state["watched"] and not state["resume"].get(found[0]["id"]):
             meta = lib.get_meta(video["meta_key"])
@@ -2623,7 +2702,7 @@ def next_up_entries(lib, state, limit=10):
                             "page": False})
     # Seriál z Objevuj: jedna karta s jeho plakátem, dokud se nedokouká poslední díl poslední řady.
     # Klepnutí pokračuje rozkoukaným dílem, jinak pustí další v pořadí (``discover_series_play``).
-    latest, aliases = {}, series_aliases(lib)
+    latest = {}
     for video in lib.history_videos(limit=100, include_search=True):
         if video["kind"] == "episode":
             latest.setdefault(series_key(lib, video, aliases), video)   # naposledy přehraný díl každého seriálu

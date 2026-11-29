@@ -26,7 +26,8 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setattr(app_api.app_discover, "BACKGROUND", False)
     # nejnižší nabízená kvalita je v aplikaci zapnutá (Full HD a vyšší); testy ji zapínají jen tam, kde o ni jde
     monkeypatch.setattr(app_api, "MIN_QUALITY_DEFAULT", "")
-    app_api.app_discover._VERIFY.update(queue=[], active=set(), thread=None, failed={}, hold=0)
+    app_api.app_discover._VERIFY.update(queue=[], active=set(), thread=None, failed={}, hold=0, strikes={},
+                                        far=set())
     monkeypatch.setattr(app_api.app_discover, "SEARCH_RETRY_WAIT", 0)   # druhý pokus po dočasné chybě bez čekání
     monkeypatch.setattr(app_api.app_discover, "PACE_FASTEST", 0)        # ověřování na pozadí bez rozestupů
     monkeypatch.setattr(app_api.app_discover, "GENTLE_PACE", 0)
@@ -4549,3 +4550,86 @@ def test_cached_stream_link_follows_minimum_quality_and_account(api, monkeypatch
     assert len(picked) == 2                                                  # jiná nejnižší kvalita: vybrat znovu
     with app_api._library() as lib:
         assert "a@b.cz" not in (lib.get_kv(app_api.LINK_PREFIX + REF) or "")   # e-mail se do katalogu neukládá
+
+
+def _series(api, monkeypatch, episodes, seasons=(1,), files=None):
+    """Seriál Archa (TMDB 77) pro testy pokračování: ``episodes`` = čísla dílů každé řady."""
+    api("settings_set", tmdb_key="k" * 32, prefer_quality="best")
+    paths = {"/tv/77": {"id": 77, "name": "Archa", "seasons": [
+        {"season_number": number, "name": "%d. řada" % number} for number in seasons]}}
+    for number in seasons:
+        paths["/tv/77/season/%d" % number] = {"episodes": [
+            {"episode_number": episode, "name": "Díl %d" % episode} for episode in episodes]}
+    _fake_tmdb(monkeypatch, paths)
+    _catalogue_search(monkeypatch, files or {})
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/%s.mp4" % vid.split(":")[0], {}))
+    return {"kind": "tv", "id": 77, "title": "Archa", "year": 1996, "poster": "", "orig": ""}
+
+
+def test_series_card_resumes_the_file_that_was_watched(api, monkeypatch):
+    # Díl rozkoukaný v horší verzi (z hledání): karta seriálu pokračuje v ní, nezačne lepší verzi od začátku.
+    low, high = _web(81, "Archa S01E02 CZ 720p", 1200), _web(82, "Archa S01E02 CZ 1080p", 1200)
+    first = _web(80, "Archa S01E01 CZ 1080p", 1200)
+    show = _series(api, monkeypatch, (1, 2, 3), files={"Archa S01E01": [first], "Archa S01E02": [high, low]})
+    played = api("discover_episode_play", season=1, episode=1, **show)
+    api("progress_save", track=played["track"], position=1200, total=1200, ended=True)
+    watched = api("play", vid=low["id"], web_result=low)                    # z hledání, slabší verze
+    api("progress_save", track=watched["track"], position=600, total=1200)
+    card = _section(api, "progress")["Seriály"][0]
+    assert card["subtitle"] == "Pokračovat · 1×02"
+    stream = api(card["target"]["call"], **card["target"]["params"])
+    assert stream["track"] == low["id"] and stream["position"] == 600 and stream["choice"] == "tv:77:1:2"
+
+
+def test_finished_series_leaves_in_progress_and_a_failed_season_is_not_a_restart(api, monkeypatch):
+    files = {"Archa S01E0%d" % n: [_web(90 + n, "Archa S01E0%d CZ" % n, 1200)] for n in (1, 2)}
+    show = _series(api, monkeypatch, (1, 2), files=files)
+    for number in (1, 2):
+        played = api("discover_episode_play", season=1, episode=number, **show)
+        api("progress_save", track=played["track"], position=1150, total=1200)   # odchod při titulcích
+    card = _section(api, "progress")["Seriály"][0]                         # přehrávač nedošel na úplný konec
+    answer = api.raw(card["target"]["call"], **card["target"]["params"])
+    assert answer["ok"] is False and "dokoukaný" in answer["error"]         # nepustí znovu první díl
+    assert "Archa" not in _titles(_section(api, "progress").get("Seriály", []))
+    page = api("discover_title", **show)                                    # stránka seriálu to říká otevřeně
+    assert page["actions"][0]["title"] == "Přehrát znovu od začátku"
+
+
+def test_next_episode_after_a_double_episode_and_over_a_gap(api, monkeypatch):
+    double = _web(70, "Archa S01E01-E02 CZ", 2400)
+    files = {"Archa S01E01": [double], "Archa S01E03": [_web(71, "Archa S01E03 CZ", 1200)],
+             "Archa S01E05": [_web(72, "Archa S01E05 CZ", 1200)]}
+    show = _series(api, monkeypatch, (1, 2, 3, 5), files=files)             # čtvrtý díl TMDB nemá
+    played = api("discover_episode_play", season=1, episode=1, **show)
+    assert played["track"] == double["id"]
+    api("progress_save", track=played["track"], position=2400, total=2400, ended=True)
+    following = api("play_next", track=played["track"], choice="tv:77:1:1")["next"]
+    assert following["target"]["params"]["choice"] == "tv:77:1:3"          # po dvojdílu 1–2 jde třetí díl
+    page = api("discover_title", **show)
+    assert [card["watched"] for card in page["rows"][0]["items"]] == [True, True, False, False]
+    assert page["actions"][0]["subtitle"].startswith("1×03")
+    third = api("play", **following["target"]["params"])
+    after = api("play_next", track=third["track"], choice="tv:77:1:3")["next"]
+    assert after["target"]["params"]["choice"] == "tv:77:1:5"              # mezera v číslování: další existující díl
+
+
+def test_downloaded_version_marked_as_other_content_is_not_played_from_disk(api, monkeypatch, tmp_path):
+    api("settings_set", tmdb_key="k" * 32, username="a@b.cz", password="heslo")
+    _fake_tmdb(monkeypatch, {"/movie/11": FILM_DETAIL})
+    hour = 3600
+    found = {"Pelíšky 1999": [_web(71, "Pelisky 1999 CZ 1080p", 2 * hour, "4 GB"),
+                              _web(72, "Pelisky 1999 CZ 720p", 2 * hour, "2 GB")]}
+    _catalogue_search(monkeypatch, found)
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/%s.mp4" % vid.split(":")[0], {}))
+    first = api("discover_movie_play", **FILM)
+    api("download_add", vid=first["track"], choice="movie:11")
+    disk = tmp_path / "usb"
+    disk.mkdir()
+    job = api("download_next", dir=str(disk))
+    open(job["path"], "wb").write(b"x" * 10)
+    api("download_finish", vid=first["track"], size=10, subtitles=[])
+    assert api("discover_movie_play", **FILM)["local"] is True
+    other = api("play_wrong", track=first["track"], choice="movie:11")
+    assert other["track"] == _web(72, "")["id"]
+    again = api("discover_movie_play", **FILM)
+    assert again["track"] == _web(72, "")["id"] and again["local"] is False

@@ -162,7 +162,9 @@ class _TmdbCache(object):
     def put(key, data, ttl):
         with _library() as lib:
             lib.cache_put(key, data, ttl)
-            lib.cache_trim("tmdb:", 300)
+            # jeden výpis z Objevuj si vyžádá stovky odpovědí (stránky výpisu a názvy titulů): menší
+            # mezipaměť by si je vzájemně vytlačovala a ptalo by se znovu
+            lib.cache_trim("tmdb:", 2000)
 
 
 def _tmdb():
