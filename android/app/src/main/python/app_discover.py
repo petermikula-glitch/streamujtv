@@ -3086,10 +3086,31 @@ def _person_credits(person_id, department=""):
     return credits
 
 
+PERSON_SORTER = (("known", "Od nejznámějších"), ("rating", "Podle hodnocení"), ("new", "Podle roku (nejnovější)"))
+PERSON_VOTES = 30    # hodnocení od méně hlasujících nic neříká: takové tituly jdou při řazení až za ostatní
+
+
+def person_sorts(params):
+    """Řazení filmografie osoby (dlaždice Seřadit)."""
+    return sort_choices(params, PERSON_SORTER, PERSON_SORTER[0][0])
+
+
+def _sorted_credits(credits, sort):
+    """Filmografie v pořadí, které si uživatel vybral; bez volby zůstává od nejznámějších titulů."""
+    if sort == "rating":
+        return sorted(credits, key=lambda entry: ((entry[1].get("vote_count") or 0) >= PERSON_VOTES,
+                                                  _percent(entry[1]), entry[1].get("vote_count") or 0), reverse=True)
+    if sort == "new":
+        return sorted(credits, key=lambda entry: entry[1].get("release_date") or entry[1].get("first_air_date") or "",
+                      reverse=True)
+    return credits
+
+
 def discover_person(params):
     """Filmy a seriály jedné osoby – jen ty, které jsou k mání na Přehraj.to nebo v iVysílání.
 
-    Filmografie je očištěná (``_person_credits``) a řazená od nejznámějších titulů. Dostupnost se
+    Filmografie je očištěná (``_person_credits``) a řazená od nejznámějších titulů, nebo podle
+    hodnocení či roku (``sort``, dlaždice Seřadit). Dostupnost se
     ověřuje stejně jako u výpisů Objevuj: neověřený titul se neukáže, ověří se na pozadí a výpis se
     plní postupně; dál než na část, která se ověřuje, se nejde. S ``all`` se ukáže celá filmografie
     (se štítky tam, kde už se dostupnost ví)."""
@@ -3098,7 +3119,8 @@ def discover_person(params):
         raise api.ApiError("Chybí osoba.")
     offset = api._offset(params)
     everything = bool(params.get("all"))
-    credits = _person_credits(person_id, params.get("dept") or "")
+    sort = params.get("sort") if params.get("sort") in dict(PERSON_SORTER) else PERSON_SORTER[0][0]
+    credits = _sorted_credits(_person_credits(person_id, params.get("dept") or ""), sort)
     with api._library() as lib:
         state = api._state(lib)
     window = credits[offset:offset + PERSON_PAGE]
@@ -3132,6 +3154,10 @@ def discover_person(params):
             "Jen co je k mání" if everything else "Celá filmografie",
             api._target("list", "discover_person", base if everything else dict(base, all=1), params.get("name") or ""),
             "Teď: všechny tituly" if everything else "Teď: jen na Přehraj.to a v iVysílání", icon="settings:search"))
+        # řazení jako u ostatních výpisů Objevuj: vždy první dlaždice
+        cards.insert(0, api._card("Seřadit", {"type": "filter", "call": "person_sorts",
+                                              "params": dict(base, **({"all": 1} if everything else {}))},
+                                  dict(PERSON_SORTER)[sort], icon="settings:search"))
     more = offset + PERSON_PAGE < len(credits) and not checking
     following = {"call": "discover_person", "params": dict(params, offset=offset + PERSON_PAGE)} if more else None
     return dict(_checking_note(state), title=params.get("name") or "", items=cards, next=following,
@@ -3145,6 +3171,6 @@ ACTIONS = {
     "discover_season": discover_season, "discover_episode": discover_episode, "discover_check": discover_check,
     "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,
-    "discover_person": discover_person, "discover_episode_play": discover_episode_play,
+    "discover_person": discover_person, "person_sorts": person_sorts, "discover_episode_play": discover_episode_play,
     "discover_movie_play": discover_movie_play, "discover_series_play": discover_series_play, "discover_row": discover_row, "next_up_hide": next_up_hide,
 }

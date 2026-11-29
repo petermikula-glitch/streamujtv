@@ -2189,16 +2189,30 @@ def test_search_finds_people_and_lists_their_films(api, monkeypatch):
     films = api("discover_person", **director["target"]["params"])           # filmografie: jen co je k mání
     assert films["title"] == "Jan Svěrák" and films["next"] is None and "refresh" not in films
     assert [(card["title"], card["subtitle"]) for card in films["items"]] == [
-        ("Celá filmografie", "Teď: jen na Přehraj.to a v iVysílání"),
+        ("Seřadit", "Od nejznámějších"), ("Celá filmografie", "Teď: jen na Přehraj.to a v iVysílání"),
         ("Kolja", "1996 · 77 % · film · režie"), ("Seriál", "2001 · seriál · režie")]
-    assert films["items"][1]["badges"] == ["Přehraj.to", "CZ"] and films["items"][2]["target"]["params"]["kind"] == "tv"
+    assert films["items"][2]["badges"] == ["Přehraj.to", "CZ"] and films["items"][3]["target"]["params"]["kind"] == "tv"
     assert ("Kuky se vrací 2010", 1) in asked and not any("Talk show" in query for query, _page in asked)
-    everything = api("discover_person", **films["items"][0]["target"]["params"])
+    everything = api("discover_person", **films["items"][1]["target"]["params"])
     assert [(card["title"], card["subtitle"]) for card in everything["items"]] == [   # režie první, od nejznámějšího;
-        ("Jen co je k mání", "Teď: všechny tituly"),                                    # bez talk show, archivu,
+        ("Seřadit", "Od nejznámějších"), ("Jen co je k mání", "Teď: všechny tituly"),   # bez talk show, archivu,
         ("Kolja", "1996 · 77 % · film · režie"), ("Seriál", "2001 · seriál · režie"),   # hostování a neuvedených
         ("Kuky se vrací", "2010 · film · vypravěč")]
-    assert everything["items"][3]["badges"] == ["Nenalezeno"]
+    assert everything["items"][4]["badges"] == ["Nenalezeno"]
+    # Seřadit jako u ostatních výpisů: podle roku a podle hodnocení (málo hlasů až za ostatními)
+    sorting = everything["items"][0]["target"]
+    assert (sorting["type"], sorting["call"]) == ("filter", "person_sorts")
+    choices = api("person_sorts", **sorting["params"])["filters"][0]["options"]
+    assert [(option["title"], option["current"]) for option in choices] == [
+        ("Od nejznámějších", True), ("Podle hodnocení", False), ("Podle roku (nejnovější)", False)]
+    newest = api("discover_person", **choices[2]["params"])
+    assert _titles(newest["items"]) == ["Seřadit", "Jen co je k mání", "Kuky se vrací", "Seriál", "Kolja"]
+    assert newest["items"][0]["subtitle"] == "Podle roku (nejnovější)"
+    assert newest["items"][1]["target"]["params"].get("sort") == "new"       # přepnutí výpisu řazení nezahodí
+    rated = api("discover_person", **choices[1]["params"])
+    assert _titles(rated["items"])[2:] == ["Kolja", "Kuky se vrací", "Seriál"]
+    available = api("discover_person", **dict(director["target"]["params"], sort="new"))
+    assert _titles(available["items"]) == ["Seřadit", "Celá filmografie", "Seriál", "Kolja"]   # jen co je k mání
     assert "Chybí osoba" in api("discover_person")["error"]
 
     discover = app_api.app_discover
