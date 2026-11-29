@@ -2573,10 +2573,14 @@ def test_discover_section_loads_popular_rows_on_demand(api, monkeypatch):
     lazy = [row for row in api("home")["sections"][3]["rows"] if row.get("call")]
     assert [(row["title"], row["params"], row["poster"], row["items"]) for row in lazy] == [
         ("Nově přidané", {"kind": "movie"}, True, []),
-        ("Právě populární", {"kind": "movie", "category": "popular"}, True, [])]
+        ("Právě populární", {"kind": "movie", "category": "popular"}, True, []),
+        ("Mohlo by se vám líbit", {"kind": "movie"}, True, [])]
+    assert lazy[2]["call"] == "discover_for_you" and lazy[2]["optional"] is True
+    assert api("discover_for_you", kind="movie") == {"items": [], "hide": True}   # nic nesledoval: řada se neukáže
     shows = [row for row in api("home")["sections"][4]["rows"] if row.get("call")]   # sekce Seriály stejně
     assert [(row["title"], row["params"]) for row in shows] == [
-        ("Nově přidané", {"kind": "tv"}), ("Právě populární", {"kind": "tv", "category": "popular"})]
+        ("Nově přidané", {"kind": "tv"}), ("Právě populární", {"kind": "tv", "category": "popular"}),
+        ("Mohlo by se vám líbit", {"kind": "tv"})]
     assert api(lazy[0]["call"], **lazy[0]["params"]) == {"items": [], "hide": True}   # nic nového: řada se neukáže
     lazy = lazy[1:]
     films = [{"id": n, "title": "Film %d" % n, "release_date": "2024-01-01", "poster_path": "/p%d.jpg" % n}
@@ -4980,3 +4984,30 @@ def test_new_episode_of_a_favourite_series_is_announced_once_it_is_on_prehrajto(
     row = _section(api, "progress")["Seriály"]                               # a seriál je zpátky v Rozkoukaných
     assert [(item["title"], item["subtitle"]) for item in row] == [("Archa", "Další díl po 1×02")]
     assert api("favorites_check", force=True) == {"found": []}               # podruhé už se neohlašuje
+
+
+def test_for_you_row_recommends_available_titles_the_user_does_not_know_yet(api, monkeypatch):
+    # „Mohlo by se vám líbit“: doporučení TMDB k tomu, co uživatel sledoval a co má v oblíbených – jen
+    # tituly k mání, bez těch, které už zná; co se doporučuje k víc titulům, jde napřed.
+    discover = app_api.app_discover
+    api("settings_set", tmdb_key="k" * 32)
+    monkeypatch.setattr(discover, "_ivys_match", lambda kind, names, year: "")
+    film = lambda number, title: {"id": number, "title": title, "release_date": "2001-01-01"}   # noqa: E731
+    _fake_tmdb(monkeypatch, {
+        "/movie/11": FILM_DETAIL,
+        "/movie/11/recommendations": {"results": [film(21, "Pupendo"), film(22, "Horem pádem"), film(12, "Kolja"),
+                                                  film(23, "Není k mání"),
+                                                  {"id": 24, "title": "Teprve vyjde", "release_date": "2099-01-01"}]},
+        "/movie/12/recommendations": {"results": [film(25, "Vratné lahve"), film(22, "Horem pádem"), film(11, "Pelíšky")]},
+    })
+    _catalogue_search(monkeypatch, {
+        "Pelíšky 1999": [_web(31, "Pelisky 1999 CZ", 7000)], "Pupendo 2001": [_web(32, "Pupendo 2001 CZ", 7000)],
+        "Horem pádem 2001": [_web(33, "Horem padem 2001 CZ", 7000)], "Vratné lahve 2001": [_web(34, "Vratne lahve 2001 CZ", 7000)]})
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    played = api("discover_movie_play", **FILM)                              # sledoval Pelíšky (11)
+    api("progress_save", track=played["track"], position=600, total=7000, started=True)
+    api("favorite_toggle", **discover.tmdb_favorite("movie", 12, "Kolja", 1996, "", ""))   # a Kolju má v oblíbených
+    row = api("discover_for_you", kind="movie")
+    assert _titles(row["items"]) == ["Horem pádem", "Pupendo", "Vratné lahve"]   # dvakrát doporučený první
+    assert row["items"][0]["target"]["type"] == "title" and "hide" not in row
+    assert api("discover_for_you", kind="tv") == {"items": [], "hide": True}     # seriály nesledoval

@@ -854,7 +854,7 @@ def _tile_rows(title, tiles):
 def _title_rows(kind, newcomer=False):
     """Začátek sekce Filmy / Seriály: mřížka dlaždic (``app_discover.home_tiles``) a pod ní řady titulů,
     které si aplikace donačte sama (``call``), aby hlavní obrazovka nečekala na síť – co na Přehraj.to
-    přibylo a co je právě populární. ``newcomer``: bez účtu a katalogu nabídne nejdřív přihlášení."""
+    přibylo, co je právě populární a co by se uživateli mohlo líbit (``app_discover.discover_for_you``). ``newcomer``: bez účtu a katalogu nabídne nejdřív přihlášení."""
     rows = []
     if newcomer:
         rows.append({"title": "Začínáme", "items": [
@@ -867,6 +867,9 @@ def _title_rows(kind, newcomer=False):
                      "params": {"kind": kind}, "optional": True})
         rows.append({"title": "Právě populární", "items": [], "poster": True, "call": "discover_row",
                      "params": {"kind": kind, "category": "popular"}})
+        # doporučení podle toho, co uživatel sledoval a co má v oblíbených; bez toho se řada neukazuje
+        rows.append({"title": "Mohlo by se vám líbit", "items": [], "poster": True, "call": "discover_for_you",
+                     "params": {"kind": kind}, "optional": True})
     return rows
 
 

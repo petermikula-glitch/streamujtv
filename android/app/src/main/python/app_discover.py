@@ -1113,6 +1113,61 @@ def discover_row(params):
     return dict(note, items=cards)
 
 
+FOR_YOU_SEEDS = 6     # z tolika naposledy sledovaných (a oblíbených) titulů se berou doporučení
+
+
+def _for_you_seeds(lib, state, kind):
+    """Tituly, podle kterých se doporučuje: naposledy sledované z Objevuj a oblíbené (čísla TMDB), od
+    nejčerstvějšího. Vrací ``(semínka, všechno, co uživatel už zná)`` – to druhé se nedoporučuje."""
+    prefix = kind + ":"
+    watched = []
+    for video in lib.history_videos(limit=120, include_search=True):
+        title = api._title_of(lib.get_kv(api.ART_PREFIX + video["id"]) or "")
+        if title.startswith(prefix) and int(title[len(prefix):]) not in watched:
+            watched.append(int(title[len(prefix):]))
+    favourites = [int(entry["tmdb_id"]) for entry in sorted(state.get("favorites", {}).values(),
+                                                           key=lambda entry: -(entry.get("added") or 0))
+                  if entry.get("tmdb_id") and (entry.get("kind") == "tv") == (kind == "tv")]
+    seeds = list(dict.fromkeys(watched + favourites))[:FOR_YOU_SEEDS]
+    return seeds, set(watched) | set(favourites)
+
+
+def discover_for_you(params):
+    """Řada „Mohlo by se vám líbit“ v sekci Filmy / Seriály: doporučení TMDB k tomu, co uživatel naposledy
+    sledoval a co má v oblíbených – jen tituly, které jsou k mání a které ještě nezná. Napřed ty, které
+    se doporučují k víc titulům. Bez historie a oblíbených se řada neukazuje (``hide``)."""
+    kind = _kind(params)
+    with api._library() as lib:
+        state = api._state(lib)
+        seeds, known_titles = _for_you_seeds(lib, state, kind)
+    if not seeds:
+        return {"items": [], "hide": True}
+    client = _tmdb()
+
+    def load(seed):
+        try:
+            return client.recommendations(kind, seed)
+        except TmdbError:
+            return []
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        lists = list(pool.map(load, seeds))
+    score, items = {}, {}
+    for found in lists:
+        for place, item in enumerate(found):
+            if not isinstance(item, dict) or not item.get("id") or item["id"] in known_titles or not _released(item):
+                continue
+            items.setdefault(item["id"], dict(item, media_type=kind))
+            # doporučení k víc titulům váží víc; při shodě rozhoduje pořadí, v jakém je TMDB nabízí
+            score[item["id"]] = score.get(item["id"], 0) + 100 - min(place, 50)
+    ranked = sorted(items.values(), key=lambda item: -score[item["id"]])[:SORT_VERIFY]
+    known = _person_known([("", item) for item in ranked], state)
+    cards = [_item_card(item, kind, state) for item in ranked if _there(known, kind, item)][:api.HOME_ROW]
+    note = _checking_note(state)
+    if not cards and not note.get("refresh"):
+        return {"items": [], "hide": True}
+    return dict(note, items=cards)
+
+
 RATINGS = (("", "Vše"), ("60", "60 % a víc"), ("70", "70 % a víc"), ("80", "80 % a víc"))
 SORTS = (("popular", "Nejoblíbenější"), ("rating", "Nejlépe hodnocené"), ("new", "Nejnovější"))
 FILTER_KEYS = ("genre", "year", "origin", "rating", "sort")
@@ -3427,5 +3482,5 @@ ACTIONS = {
     "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,
     "discover_person": discover_person, "person_sorts": person_sorts, "discover_episode_play": discover_episode_play,
-    "discover_movie_play": discover_movie_play, "discover_series_play": discover_series_play, "discover_row": discover_row, "next_up_hide": next_up_hide,
+    "discover_movie_play": discover_movie_play, "discover_series_play": discover_series_play, "discover_row": discover_row, "discover_for_you": discover_for_you, "next_up_hide": next_up_hide,
 }

@@ -46,7 +46,8 @@ v Nastavení).
 
 Každá má pět dlaždic: Všechny (vše, co aplikace na Přehraj.to a v iVysílání našla), Nově přidané \
 (co tam přibylo v posledních týdnech), Žánry, Roky a České a slovenské. Pod dlaždicemi jsou řady \
-Nově přidané a Právě populární.
+Nově přidané, Právě populární a Mohlo by se vám líbit – doporučení podle toho, co jste sledovali a co \
+máte v oblíbených.
 
 Výpisy ukazují jen tituly, které opravdu jsou k mání na Přehraj.to nebo v iVysílání. Aplikace to \
 ověřuje na pozadí, proto se nový výpis chvíli plní – řádek dole říká, kolik titulů zbývá ověřit. \
@@ -78,7 +79,8 @@ Dál jsou řady s filmovou sérií, podobnými tituly a herci. U seriálu jsou t
 vede na rozkoukaný nebo první nezhlédnutý díl. Díl se klepnutím rovnou pustí; podržení OK na dílu \
 nabídne „Vybrat verzi a kvalitu“ (všechny soubory dílu, i v nižší kvalitě) a „Stáhnout díl na disk“. \
 Na konci každé řady je karta „Stáhnout celou řadu“. Když je díl na Přehraj.to jen v nižší kvalitě, \
-než máte nastavenou, pustí se i tak a přehrávač to oznámí.
+než máte nastavenou, pustí se i tak a přehrávač to oznámí. Soubor, který má úplně jinou délku, než \
+má díl mít (ukázka, celá řada v jednom), se pustí, jen když jiný není.
 
 Když se zvolená verze nepodaří přehrát, přehrávač sám zkusí další nejlepší."""),
 
@@ -137,7 +139,8 @@ aplikace pozná až ze stránky videa nebo při přehrání, a pak ji ukazuje p�
 Oblíbené: titul přidáte tlačítkem „Do oblíbených“ na jeho stránce, nebo podržením OK na kartě. \
 Oblíbený film se klepnutím rovnou pustí; oblíbený seriál otevře přehled všech řad a dílů. \
 Film, který na Přehraj.to zatím není v jazyce a kvalitě, jakou chcete, aplikace hlídá a dá vědět, \
-až se objeví.
+až se objeví. U oblíbeného seriálu dá vědět, když vyjde nový díl a je na Přehraj.to; seriál, který \
+sledujete, se s ním vrátí do Rozkoukaných.
 
 Rozkoukané: všechno, co jste nedokoukali, s ukazatelem, kde jste skončili. Nahoře je velký panel \
 s tím posledním. Klepnutí na kartu pustí film nebo díl rovnou od místa, kde jste skončili; od začátku \
