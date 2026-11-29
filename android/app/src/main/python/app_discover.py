@@ -213,7 +213,8 @@ def favorites_check(params):
         prefs, mark = own["prefs"], _prefs_mark(own["prefs"])
         try:
             versions = _find_versions([entry.get("title") or "", entry.get("orig") or ""],
-                                      int(entry.get("year") or 0), None, own, pages=1, thorough=False)
+                                      int(entry.get("year") or 0), None, own, pages=1, thorough=False,
+                                      choice="movie:%s" % entry["tmdb_id"])
         except api.ApiError:
             break  # hledání teď nejde; zkusí se příště
         good = [version for version in versions if not version["short"]]
@@ -556,7 +557,8 @@ def _card_fields(item):
     return fields
 
 
-def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=None, searched=True):
+def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=None, searched=True,
+                           certain=False):
     """Uloží, co se o titulu zjistilo. ``television`` je pořad v iVysílání, ``""`` když tam není,
     ``None`` když se to nezjišťovalo (dřívější údaj pak zůstane). Podle roku uvedení (``year``) se
     určí, za jak dlouho se nenalezený titul ověří znovu. ``extra`` jsou další údaje záznamu: souhrn
@@ -567,7 +569,10 @@ def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=
 
     ``searched=False``: na Přehraj.to se teď nehledalo, ``count`` je dřívější údaj a doplňuje se jen
     iVysílání. Stáří údaje o Přehraj.to (``ts``, ``miss``) se pak nemění – jinak by se titul, u kterého
-    se jen znovu ověřuje iVysílání, na Přehraj.to už nikdy nehledal."""
+    se jen znovu ověřuje iVysílání, na Přehraj.to už nikdy nehledal.
+
+    ``certain``: že titul nemá žádnou verzi, je jisté (poslední verzi uživatel sám vyřadil jako jiný
+    obsah) – nečeká se na další ověření a titul se přestane nabízet hned."""
     if not tmdb_id:
         return
     key = AVAILABLE_PREFIX + "%s:%s" % (kind, tmdb_id)
@@ -591,7 +596,7 @@ def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=
         entry.update(extra or {})
         misses = int(old.get("miss") or 0)
         again = bool(misses) and now - int(old.get("ts") or 0) < MISS_TTL / 2
-        if not count and old.get("n") and old.get("r") == AVAILABLE_RULES \
+        if not count and not certain and old.get("n") and old.get("r") == AVAILABLE_RULES \
                 and (misses + 1 < MISSES_TO_DROP or again):
             # Byl tam a teď se nenašel: jedno hledání se může splést (web zrovna nic nevrátil). Titul
             # zůstává, jen se brzy ověří znovu; přestane se nabízet až po dalším neúspěchu – a ten se
@@ -675,7 +680,7 @@ def _count_versions(kind, tmdb_id, names, year, state, client, gentle=False, was
     def search(which):
         versions = _find_versions(which, year if kind == "movie" else 0, None, state, pages=1, client=client,
                                   queries_max=3, strict=True, thorough=False, series=kind == "tv",
-                                  gentle=gentle)
+                                  gentle=gentle, choice="%s:%s" % (kind, tmdb_id) if tmdb_id else "")
         return [version for version in versions if not version["short"]]
 
     found = search(names)
@@ -1292,7 +1297,7 @@ def discover_check(params):
             try:
                 versions = _find_versions([title, item.get("original_title") or ""],
                                           int(date[:4]) if date[:4].isdigit() else 0, None, state, pages=1,
-                                          thorough=False)
+                                          thorough=False, choice="movie:%s" % item["id"])
             except api.ApiError:
                 continue  # hledání teď nejde; titul zůstane neověřený
             good = [version for version in versions if not version["short"]]
@@ -1592,7 +1597,7 @@ def _find_versions(names, year, position, state, runtime=0, pages=2, choice="", 
         queries += ["%s %dx%02d" % (name, position[0], position[1]) for name in names if name]
     queries = queries[:queries_max]
     prefs, bad = state.get("prefs") or api._prefs(), state.get("bad", ())
-    wrong = wrong_versions(choice)       # verze, u kterých uživatel řekl „tohle není ten film“
+    wrong = wrong_versions(choice)       # verze, u kterých uživatel řekl „tohle není ten film“: nenabízejí se
     found, failed, reason = {}, 0, ""
     retries = [0 if strict else 1]
     if not strict:
@@ -1641,7 +1646,7 @@ def _find_versions(names, year, position, state, runtime=0, pages=2, choice="", 
         if not strict:
             api._remember_error("hledání na Přehraj.to", reason)   # důvod je vidět v Diagnostice
         raise api.ApiError(SEARCH_FAILED % _failure_reason(reason))
-    versions, seen = [], set()
+    versions, seen, candidates = [], set(), []
     for result, parsed in found.values():
         video = dict(parsed, id=result["id"], raw_title=result["title"], thumb=result.get("thumb", ""),
                      size=result.get("size", ""), duration=result.get("duration") or 0)
@@ -1649,15 +1654,20 @@ def _find_versions(names, year, position, state, runtime=0, pages=2, choice="", 
         if reals.get(result["id"]):
             video["real"] = reals[result["id"]]
         same = (video["duration"], video["size"], video["quality"], video.get("lang"))
+        candidates.append((video, result, same))
+    # Verze označená „jiný obsah“ se nenabízí vůbec – ani tentýž soubor nahraný znovu pod jiným číslem.
+    seen.update(same for video, _result, same in candidates
+                if video["id"] in wrong and video["duration"] and video["size"])
+    for video, result, same in candidates:
+        if video["id"] in wrong:
+            continue
         if video["duration"] and video["size"] and same in seen:
             continue  # tentýž soubor nahraný vícekrát
         seen.add(same)
         versions.append({"video": video, "result": result,
-                         # ukázka nebo část: výrazně kratší než film, nebo se tak soubor sám jmenuje (trailer…);
-                         # verze označená „jiný obsah“ se bere stejně – nenabízí se a jde až na konec
+                         # ukázka nebo část: výrazně kratší než film, nebo se tak soubor sám jmenuje (trailer…)
                          "short": bool(runtime and video["duration"] and video["duration"] < runtime * 60 * 0.6)
-                         or search_results.is_preview(video["raw_title"], names) or video["id"] in wrong,
-                         "wrong": video["id"] in wrong,
+                         or search_results.is_preview(video["raw_title"], names),
                          "cam": bool(api.CAM_RE.search(video["raw_title"])), "bad": video["id"] in bad,
                          "chosen": bool(chosen) and video["id"] == chosen, "saved": api._saved(state, video["id"])})
     return _arrange(versions, state)
@@ -1737,10 +1747,8 @@ def _version_card(version, state, choice=""):
     video, result = version["video"], version["result"]
     quality = _version_quality(version, state)
     title = _version_label(version, state)
-    notes = ["jiný obsah"] if version.get("wrong") else []
-    notes += [note for flag, note in (("chosen", "naposledy zvolená"), ("short", "ukázka nebo část"),
-                                      ("cam", "kino kopie"), ("bad", "nešlo přehrát"))
-              if version[flag] and not (flag == "short" and version.get("wrong"))]
+    notes = [note for flag, note in (("chosen", "naposledy zvolená"), ("short", "ukázka nebo část"),
+                                     ("cam", "kino kopie"), ("bad", "nešlo přehrát")) if version[flag]]
     subtitle = " · ".join(part for part in notes + [video.get("size"), _duration_text(video.get("duration")),
                                                     video["raw_title"]] if part)
     params = {"vid": video["id"], "web_result": result}
@@ -2053,7 +2061,9 @@ def _title_page(params, kind):
         if "minimum" not in state["own"]:
             # Seznam dostupných titulů se řídí nastavením aplikace: co je vidět jen díky vlastní
             # nejnižší kvalitě tohoto filmu (nebo kvůli ní vidět není), se do něj nezapisuje.
-            _remember_availability("movie", params.get("id"), len(good), year=info["year"], extra=_summary(good))
+            # (žádná verze a některé uživatel sám vyřadil jako jiný obsah: to není omyl hledání)
+            _remember_availability("movie", params.get("id"), len(good), year=info["year"], extra=_summary(good),
+                                   certain=not good and bool(wrong_versions(choice)))
         _note_favorite(entry["id"], versions, state["prefs"])
     if failed:
         pass
@@ -2078,9 +2088,10 @@ def _title_page(params, kind):
         detail["plot"] = (NOT_FOUND + "\n\n" + detail["plot"]).strip()
     rest = [version for version in versions if version["short"]]
     if rest:
-        heading = "Ukázky, neúplné soubory a jiný obsah" if any(v.get("wrong") for v in rest) \
-            else "Ukázky a neúplné soubory"
-        rows.append({"title": heading, "items": [_version_card(v, state, choice) for v in rest]})
+        rows.append({"title": "Ukázky a neúplné soubory", "items": [_version_card(v, state, choice) for v in rest]})
+    undo = _wrong_undo(choice)
+    if undo:
+        actions.append(undo)      # verze vyřazené jako jiný obsah jde vrátit (omyl)
     page = {"detail": detail, "actions": actions, "rows": rows + _related_rows(kind, params, info, state)}
     if failed:
         page["retry"] = True   # obrazovka to za chvíli zkusí sama znovu (výpadek bývá krátký)
@@ -2295,23 +2306,55 @@ WRONG_KEEP = 200          # tolik takových verzí si titul pamatuje nejvýš
 
 
 def wrong_versions(choice, lib=None):
-    """Verze titulu (``choice``), u kterých uživatel řekl „tohle není ten film / díl“."""
+    """Verze titulu (``choice``), u kterých uživatel řekl „tohle není ten film / díl“. U seriálu jako
+    celku (``tv:<číslo>``, tak se ověřuje jeho dostupnost) verze vyřazené u kteréhokoli jeho dílu."""
     if not choice:
         return set()
     if lib is None:
         with api._library() as opened:
             return wrong_versions(choice, opened)
-    try:
-        wrong = json.loads(lib.get_kv(WRONG_PREFIX + choice) or "[]")
-    except ValueError:
-        wrong = []
-    return {str(vid) for vid in wrong} if isinstance(wrong, list) else set()
+    parts = choice.split(":")
+    if parts[0] == "tv" and len(parts) == 2:
+        saved = [row[0] for row in lib.conn.execute(
+            "SELECT v FROM settings_kv WHERE k LIKE ?", (WRONG_PREFIX + choice + ":%",)).fetchall()]
+    else:
+        saved = [lib.get_kv(WRONG_PREFIX + choice) or "[]"]
+    found = set()
+    for text in saved:
+        try:
+            wrong = json.loads(text or "[]")
+        except ValueError:
+            continue
+        if isinstance(wrong, list):
+            found.update(str(vid) for vid in wrong)
+    return found
+
+
+def _wrong_undo(choice, lib=None):
+    """Karta / tlačítko, které vrátí verze vyřazené jako jiný obsah (pro případ omylu); None když žádné nejsou."""
+    count = len(wrong_versions(choice, lib))
+    if not count:
+        return None
+    return {"title": "Vrátit vyřazené verze", "subtitle": "%d označeno jako jiný obsah" % count,
+            "target": api._target("command", "wrong_clear", {"choice": choice})}
+
+
+def wrong_clear(params):
+    """Zruší označení „jiný obsah“ u všech verzí titulu nebo dílu ``choice`` – zase se nabízejí."""
+    choice = str(params.get("choice") or "")
+    parts = choice.split(":")
+    if len(parts) < 2 or parts[0] not in ("movie", "tv") or not parts[1].isdigit():
+        raise api.ApiError("Chybí titul.")
+    with api._library() as lib:
+        lib.set_kv(WRONG_PREFIX + choice, "[]")
+    return {"message": "", "toast": "Vyřazené verze se zase nabízejí."}
 
 
 def play_wrong(params):
     """Ve verzi ``track`` je něco úplně jiného než titul ``choice``: zapamatuje si ji (k tomuto titulu se
-    už nenabídne, na stránce titulu je až na konci s poznámkou „jiný obsah“), vyřadí ji z Rozkoukaných
-    a pustí další nejlepší verzi. Vrací totéž co ``play_other``."""
+    už nenabídne – ani na jeho stránce, ani při ověřování, jestli titul na Přehraj.to je), vyřadí ji
+    z Rozkoukaných a pustí další nejlepší verzi. Když žádná jiná není, film zmizí ze seznamů dostupných
+    titulů. Vrací totéž co ``play_other``."""
     track, choice = str(params.get("track") or ""), str(params.get("choice") or "")
     parts = choice.split(":")
     if not track or len(parts) < 2 or parts[0] not in ("movie", "tv") or not parts[1].isdigit():
@@ -2323,11 +2366,13 @@ def play_wrong(params):
         if lib.get_kv(api.CHOICE_PREFIX + choice) == track:
             lib.set_kv(api.CHOICE_PREFIX + choice, "")   # a příště se nepustí jako „naposledy zvolená“
     tried = {str(vid) for vid in params.get("tried") or []} | {track}
-    return _next_version(choice, tried)
+    return _next_version(choice, tried, marked=True)
 
 
-def _next_version(choice, tried):
-    """Nejlepší verze titulu ``choice`` kromě ``tried``, puštěná přehrávačem (viz ``play_other``)."""
+def _next_version(choice, tried, marked=False):
+    """Nejlepší verze titulu ``choice`` kromě ``tried``, puštěná přehrávačem (viz ``play_other``).
+    ``marked``: uživatel právě vyřadil verzi jako jiný obsah – u filmu se hned opraví, kolik verzí má
+    (a když žádná nezbyla, přestane se nabízet mezi dostupnými)."""
     parts = choice.split(":")
     kind, tmdb_id = parts[0], int(parts[1])
     position = None
@@ -2343,10 +2388,14 @@ def _next_version(choice, tried):
              "year": info.get("year") or 0}
     with api._library() as lib:
         state = api._title_state(lib, api._state(lib), choice)
-    versions = [version for version in _find_versions(
+    found = [version for version in _find_versions(
         _names(title, kind), 0 if kind == "tv" else int(title["year"] or 0), position, state,
-        runtime=0 if kind == "tv" else int(info.get("runtime") or 0), choice=choice)
-        if not version["short"] and not version["bad"] and version["video"]["id"] not in tried]
+        runtime=0 if kind == "tv" else int(info.get("runtime") or 0), choice=choice) if not version["short"]]
+    if marked and kind == "movie" and "minimum" not in (state.get("own") or {}):
+        # (film s vlastní nejnižší kvalitou se do seznamu dostupných nezapisuje – viz stránka titulu)
+        _remember_availability("movie", tmdb_id, len(found), year=int(title["year"] or 0),
+                               extra=_summary(found), certain=True)
+    versions = [version for version in found if not version["bad"] and version["video"]["id"] not in tried]
     if not versions:
         raise api.ApiError("Jiná verze, která by šla přehrát, na Přehraj.to není.")
     best = versions[0]
@@ -2463,6 +2512,9 @@ def discover_episode(params):
     if not cards:
         cards = [api._card("Na Přehraj.to jsem tento díl nenašel", api._target("search", "search", {"q": query}),
                            "Zkuste hledat ručně", icon="search")]
+    undo = _wrong_undo(choice)
+    if undo:
+        cards.append(api._card(undo["title"], undo["target"], undo["subtitle"], icon="history"))
     return {"items": cards, "next": None}
 
 
@@ -3091,7 +3143,7 @@ ACTIONS = {
     "discover": discover, "discover_years": discover_years, "discover_genres": discover_genres,
     "discover_czechoslovak": discover_czechoslovak, "discover_sorts": discover_sorts, "discover_title": discover_title,
     "discover_season": discover_season, "discover_episode": discover_episode, "discover_check": discover_check,
-    "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "title_csfd": title_csfd, "favorites_check": favorites_check,
+    "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,
     "discover_person": discover_person, "discover_episode_play": discover_episode_play,
     "discover_movie_play": discover_movie_play, "discover_series_play": discover_series_play, "discover_row": discover_row, "next_up_hide": next_up_hide,

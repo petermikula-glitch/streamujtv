@@ -98,8 +98,8 @@ v Nastavení klíč k rozhraní OpenSubtitles (zdarma po registraci na opensubti
 zvýší počet stažení za den.
 
 Jiný obsah? – když ve videu hraje něco úplně jiného než vybraný film nebo díl. Aplikace si tu verzi \
-zapamatuje, k tomuto titulu ji už nenabídne (na stránce titulu je až na konci jako „jiný obsah“) \
-a hned pustí jinou verzi.
+zapamatuje, k tomuto titulu ji už nenabídne a hned pustí jinou verzi. Když žádná jiná není, film \
+zmizí ze seznamů dostupných titulů. Omyl jde vzít zpět na stránce titulu („Vrátit vyřazené verze“).
 
 Co zvolíte u jednoho dílu, platí pro celý seriál.
 

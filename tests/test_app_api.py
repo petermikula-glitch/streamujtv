@@ -3679,7 +3679,8 @@ def test_failed_version_is_replaced_by_another_one(api, monkeypatch):
     hour = 3600
     found = {"Pelíšky 1999": [_web(71, "Pelisky 1999 CZ 1080p", 2 * hour, "4 GB"),
                               _web(72, "Pelisky 1999 CZ 720p", 2 * hour, "2 GB"),
-                              _web(73, "Pelisky 1999 EN 720p", 2 * hour, "1 GB")]}
+                              _web(73, "Pelisky 1999 EN 720p", 2 * hour, "1 GB"),
+                              _web(74, "Pelisky 1999 CZ 1080p znovu", 2 * hour, "4 GB")]}   # 71 nahraný znovu
     _catalogue_search(monkeypatch, found)
     monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/%s.mp4" % vid.split(":")[0], {}))
     first = api("discover_movie_play", **FILM)
@@ -4408,8 +4409,9 @@ def test_newest_titles_join_a_list_chosen_by_country(api, monkeypatch):
 
 
 def test_version_with_other_content_is_remembered_and_replaced(api, monkeypatch):
-    """„Tohle není ten film“: verze se k titulu už nenabídne (na stránce je až na konci jako „jiný
-    obsah“), zmizí z Rozkoukaných a hned se pustí další nejlepší verze – i opakovaně, bez limitu pokusů."""
+    """„Tohle není ten film“: verze se k titulu už nenabídne (ani na jeho stránce, ani tentýž soubor
+    nahraný znovu), zmizí z Rozkoukaných a hned se pustí další nejlepší verze – i opakovaně, bez limitu
+    pokusů. Když žádná nezbude, film zmizí z dostupných titulů; omyl jde vzít zpět."""
     api("settings_set", tmdb_key="k" * 32, username="a@b.cz", password="heslo")
     _fake_tmdb(monkeypatch, {"/movie/11": FILM_DETAIL})
     hour = 3600
@@ -4428,17 +4430,40 @@ def test_version_with_other_content_is_remembered_and_replaced(api, monkeypatch)
         assert first["track"] not in lib.resume_points([first["track"]])     # z Rozkoukaných pryč
         assert first["track"] not in app_api._bad_videos(lib)               # nejde o chybu přehrávání
     assert api("discover_movie_play", **FILM)["track"] == second["track"]   # „Přehrát hned“ ji vynechá
-    page = api("discover_title", **FILM)
-    assert first["track"] not in [card["target"]["params"].get("vid") for card in page["rows"][0]["items"]]
-    rest = next(row for row in page["rows"] if row["title"] == "Ukázky, neúplné soubory a jiný obsah")
-    assert rest["items"][-1]["target"]["params"]["vid"] == first["track"]    # na stránce až na konci
-    assert rest["items"][-1]["subtitle"].startswith("jiný obsah")
+    discover = app_api.app_discover
+
+    def offered():
+        page = api("discover_title", **FILM)
+        return page, [card["target"]["params"].get("vid") for row in page["rows"] for card in row["items"]
+                      if card["target"].get("call") == "play"]
+
+    def available():
+        with app_api._library() as lib:
+            return discover._availability(lib, "movie", [11]).get("movie:11")
+
+    page, shown = offered()
+    assert shown == [_web(n, "")["id"] for n in (72, 73)]                    # 71 ani jeho kopie 74 tu nejsou
+    assert not [row for row in page["rows"] if "jiný obsah" in row["title"]]
+    undo = page["actions"][-1]
+    assert (undo["title"], undo["subtitle"]) == ("Vrátit vyřazené verze", "1 označeno jako jiný obsah")
+    assert available() == 2
     third = api("play_wrong", track=second["track"], choice="movie:11", tried=[])
     assert third["track"] == _web(73, "")["id"]                              # klidně znovu
+    assert available() == 1
     nothing = api.raw("play_wrong", track=third["track"], choice="movie:11")
     assert nothing["ok"] is False and "není" in nothing["error"]           # jiná verze už není
-    assert app_api.app_discover.wrong_versions("movie:11") == {_web(n, "")["id"] for n in (71, 72, 73)}
-    assert app_api.app_discover.wrong_versions("movie:12") == set()          # platí jen pro tento titul
+    assert available() == 0                                                  # film zmizel z dostupných hned
+    assert discover.wrong_versions("movie:11") == {_web(n, "")["id"] for n in (71, 72, 73)}
+    assert discover.wrong_versions("movie:12") == set()                      # platí jen pro tento titul
+    with app_api._library() as lib:
+        state = app_api._state(lib)
+    client = discover._search_client()
+    assert discover._count_versions("movie", 11, ["Pelíšky"], 1999, state, client)[0] == 0   # ani nové ověření
+    assert offered()[1] == [] and available() == 0                           # stránka titulu ho nevrátí
+    api(undo["target"]["call"], **undo["target"]["params"])                  # omyl: vzít zpět
+    page, shown = offered()
+    assert shown == [_web(n, "")["id"] for n in (71, 72, 73)] and available() == 3
+    assert "Vrátit vyřazené verze" not in _titles(page["actions"])
     assert api.raw("play_wrong", track="1:x:0000000000000001", choice="")["ok"] is False   # video mimo Objevuj
 
 
@@ -4735,3 +4760,25 @@ def test_hand_picked_version_with_an_odd_name_still_counts_as_the_episode(api, m
     assert [(item["title"], item["subtitle"]) for item in rows["Seriály"]] == [("Archa", "Pokračovat · 1×02")]
     again = api(rows["Seriály"][0]["target"]["call"], **rows["Seriály"][0]["target"]["params"])
     assert (again["track"], again["position"]) == (odd["id"], 400)
+
+
+def test_episode_version_with_other_content_is_gone_from_the_series_too(api, monkeypatch):
+    # Díl označený „jiný obsah“: ve výběru verze už není, dá se vrátit, a při ověřování, jestli seriál
+    # na Přehraj.to je, se nepočítá.
+    wrong, right = _web(61, "Archa S01E01 CZ 1080p", 1200, "2 GB"), _web(62, "Archa S01E01 CZ 720p", 1200, "1 GB")
+    show = _series(api, monkeypatch, (1, 2), files={"Archa S01E01": [wrong, right], "Archa": [wrong]})
+    first = api("discover_episode_play", season=1, episode=1, **show)
+    assert first["track"] == wrong["id"]
+    second = api("play_wrong", track=first["track"], choice=first["choice"])
+    assert second["track"] == right["id"]
+    cards = api("discover_episode", season=1, episode=1, **show)["items"]
+    assert [card["target"]["params"].get("vid") for card in cards[:-1]] == [right["id"]]
+    assert (cards[-1]["title"], cards[-1]["target"]["call"]) == ("Vrátit vyřazené verze", "wrong_clear")
+    discover = app_api.app_discover
+    assert discover.wrong_versions("tv:77") == {wrong["id"]}                 # seriál jako celek
+    with app_api._library() as lib:
+        state = app_api._state(lib)
+    assert discover._count_versions("tv", 77, ["Archa"], 0, state, discover._search_client())[0] == 0
+    api(cards[-1]["target"]["call"], **cards[-1]["target"]["params"])
+    cards = api("discover_episode", season=1, episode=1, **show)["items"]
+    assert {card["target"]["params"].get("vid") for card in cards} == {wrong["id"], right["id"]}   # zase obě
