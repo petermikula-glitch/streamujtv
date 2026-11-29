@@ -1648,13 +1648,44 @@ def _find_versions(names, year, position, state, runtime=0, pages=2, choice="", 
         if video["duration"] and video["size"] and same in seen:
             continue  # tentýž soubor nahraný vícekrát
         seen.add(same)
+        is_chosen = bool(chosen) and video["id"] == chosen
         versions.append({"video": video, "result": result,
                          # ukázka nebo část: výrazně kratší než film, nebo se tak soubor sám jmenuje (trailer…)
-                         "short": bool(runtime and video["duration"] and video["duration"] < runtime * 60 * 0.6)
+                         "short": bool(not position and runtime and video["duration"]
+                                       and video["duration"] < runtime * 60 * 0.6)
                          or search_results.is_preview(video["raw_title"], names),
+                         # díl seriálu s úplně jinou délkou, než má mít (ukázka, sestřih, celá řada v jednom
+                         # souboru): pustí se, jen když jiný není; co si uživatel vybral sám, platí
+                         "odd": bool(position) and not is_chosen and _odd_length(video, runtime),
                          "cam": bool(api.CAM_RE.search(video["raw_title"])), "bad": video["id"] in bad,
                          "chosen": bool(chosen) and video["id"] == chosen, "saved": api._saved(state, video["id"])})
     return _arrange(versions, state)
+
+
+ODD_SHORTER = 0.6    # díl kratší než tenhle díl délky podle TMDB (nebo delší než ``ODD_LONGER``) nejspíš není ten díl
+ODD_LONGER = 3.0
+ODD_MINUTES = 5      # kratší údaj o délce dílu se nebere vážně (TMDB ho u některých dílů nemá dobře)
+
+
+def _odd_length(video, runtime):
+    """Má soubor úplně jinou délku, než má díl mít (``runtime`` v minutách podle TMDB)? Soubor se dvěma
+    díly („S01E01-E02“) smí být dvakrát delší. Bez údaje o délce se nic netvrdí."""
+    duration = video.get("duration") or 0
+    if not duration or not runtime or runtime < ODD_MINUTES:
+        return False
+    parts = max(1, int(video.get("episode_end") or 0) - int(video.get("episode") or 0) + 1)
+    expected = runtime * 60.0
+    return duration < expected * ODD_SHORTER or duration > expected * parts * ODD_LONGER
+
+
+def _episode_minutes(tmdb_id, season, episode, episodes=None):
+    """Délka dílu podle TMDB v minutách (0, když ji TMDB nezná nebo teď neodpovídá)."""
+    if episodes is None:
+        try:
+            episodes = _tmdb().season_episodes(int(tmdb_id), int(season)) if tmdb_id else {}
+        except (TmdbError, api.ApiError, ValueError):
+            episodes = {}
+    return int(((episodes or {}).get(str(episode)) or {}).get("duration") or 0) // 60
 
 
 def _arrange(versions, state):
@@ -1664,7 +1695,7 @@ def _arrange(versions, state):
     shown = [version for version in versions if version["saved"] or api._meets_minimum(version["video"], prefs)]
     state["below_minimum"] = len(versions) - len(shown)
     # stažená verze má přednost (hraje z disku, bez čekání a bez internetu), pak naposledy zvolená
-    order = lambda version: (version["short"], not version["saved"], not version["chosen"]) + \
+    order = lambda version: (version["short"], bool(version.get("odd")), not version["saved"], not version["chosen"]) + \
         api._version_rank(version["video"], prefs, bad)   # noqa: E731
     shown.sort(key=order)
     # co vypadlo kvůli nejnižší kvalitě (od nejlepší): díl seriálu se v nouzi pustí i tak (``_episode_versions``)
@@ -1676,13 +1707,21 @@ def _arrange(versions, state):
 LOWER_NOTICE = "Tento díl je na Přehraj.to jen v nižší kvalitě, než máte nastavenou – pouštím nejlepší, která je."
 
 
-def _episode_versions(names, position, state, choice="", pages=2):
+def _episode_versions(names, position, state, choice="", pages=2, runtime=0):
     """Verze dílu seriálu, které se dají pustit (bez ukázek): podle předvoleb, a když nejnižší kvalitě
     nevyhoví žádná, tak ty v nižší kvalitě (mají ``low``). Starší seriály bývají jen v horší kvalitě –
-    dřív u nich aplikace hlásila, že díl na Přehraj.to není, a nedal se pustit ani stáhnout."""
-    versions = [version for version in _find_versions(names, 0, position, state, pages=pages, choice=choice)
-                if not version["short"]]
-    return versions or [version for version in state.get("lower") or [] if not version["short"]]
+    dřív u nich aplikace hlásila, že díl na Přehraj.to není, a nedal se pustit ani stáhnout.
+
+    ``runtime``: délka dílu podle TMDB (minuty). Soubor s úplně jinou délkou (``odd``: ukázka, sestřih,
+    celá řada v jednom) se vezme, až když žádný jiný není – údaj TMDB se totiž taky může mýlit."""
+    found = [version for version in _find_versions(names, 0, position, state, runtime=runtime, pages=pages,
+                                                   choice=choice) if not version["short"]]
+    lower = [version for version in state.get("lower") or [] if not version["short"]]
+    for group in (found, lower):
+        fitting = [version for version in group if not version.get("odd")]
+        if fitting:
+            return fitting
+    return found or lower
 
 
 VERIFY_VERSIONS = 3   # u tolika verzí nejvýš se stránka titulu podívá, co Přehraj.to opravdu nabízí
@@ -1748,7 +1787,8 @@ def _version_card(version, state, choice=""):
     quality = _version_quality(version, state)
     title = _version_label(version, state)
     notes = [note for flag, note in (("low", "nižší kvalita, než máte nastavenou"), ("chosen", "naposledy zvolená"),
-                                     ("short", "ukázka nebo část"), ("cam", "kino kopie"),
+                                     ("short", "ukázka nebo část"), ("odd", "jiná délka, než má díl"),
+                                     ("cam", "kino kopie"),
                                      ("bad", "nešlo přehrát")) if version.get(flag)]
     subtitle = " · ".join(part for part in notes + [video.get("size"), _duration_text(video.get("duration")),
                                                     video["raw_title"]] if part)
@@ -2278,7 +2318,8 @@ def discover_episode_play(params):
         stream = api.play(request)
         stream["choice"] = choice
         return stream
-    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice)
+    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice,
+                                 runtime=_episode_minutes(tmdb_id, season, episode))
     if not versions:
         raise api.ApiError("Na Přehraj.to jsem tento díl nenašel.\n\nPodržte OK na dílu a zvolte „Vybrat verzi "
                            "a kvalitu“, nebo ho zkuste najít hledáním.")
@@ -2432,12 +2473,14 @@ def _next_version(choice, tried, marked=False):
              "year": info.get("year") or 0}
     with api._library() as lib:
         state = api._title_state(lib, api._state(lib), choice)
-    found = [version for version in _find_versions(
-        _names(title, kind), 0 if kind == "tv" else int(title["year"] or 0), position, state,
-        runtime=0 if kind == "tv" else int(info.get("runtime") or 0), choice=choice) if not version["short"]]
-    if kind == "tv" and not found:
-        # díl jen v nižší kvalitě, než je nastavená: i jinou verzi lze vzít jen z nich (``_episode_versions``)
-        found = [version for version in state.get("lower") or [] if not version["short"]]
+    if kind == "tv":
+        # díl: stejný výběr jako při přehrání (i verze v nižší kvalitě, soubory s jinou délkou až nakonec)
+        found = _episode_versions(_names(title, kind), position, state, choice,
+                                  runtime=_episode_minutes(tmdb_id, position[0], position[1]))
+    else:
+        found = [version for version in _find_versions(
+            _names(title, kind), int(title["year"] or 0), position, state,
+            runtime=int(info.get("runtime") or 0), choice=choice) if not version["short"]]
     if marked and kind == "movie" and "minimum" not in (state.get("own") or {}):
         # (film s vlastní nejnižší kvalitou se do seznamu dostupných nezapisuje – viz stránka titulu)
         _remember_availability("movie", tmdb_id, len(found), year=int(title["year"] or 0),
@@ -2485,7 +2528,8 @@ def discover_download_season(params):
             api._STATE["progress"] = "Hledám díly: %d/%d" % (index, len(numbers))
             choice = "tv:%s:%s:%s" % (tmdb_id, season, number)
             try:
-                good = _episode_versions(_names(params), (season, int(number)), state, choice, pages=1)
+                good = _episode_versions(_names(params), (season, int(number)), state, choice, pages=1,
+                                         runtime=_episode_minutes(tmdb_id, season, number, episodes))
             except api.ApiError:
                 missing += 1
                 continue
@@ -2518,7 +2562,8 @@ def discover_download_episode(params):
         state = api._title_state(lib, api._state(lib), "tv:%s" % tmdb_id)
         _remember_title(lib, "tv", params)
     choice = "tv:%s:%s:%s" % (tmdb_id, season, episode)
-    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice)
+    versions = _episode_versions(_names(params, "tv"), (season, episode), state, choice,
+                                 runtime=_episode_minutes(tmdb_id, season, episode))
     if not versions:
         raise api.ApiError("Na Přehraj.to jsem tento díl nenašel.")
     best = sorted(versions, key=lambda version: version["bad"])[0]
@@ -2571,7 +2616,8 @@ def discover_episode(params):
             lib.set_kv("last_season:%s" % tmdb_id, str(season))  # pro „Pokračovat“ na stránce seriálu
             _remember_title(lib, "tv", params)
     choice = "tv:%s:%s:%s" % (tmdb_id, season, episode) if tmdb_id else ""
-    versions = _find_versions(_names(params, "tv"), 0, (season, episode), state, choice=choice)
+    versions = _find_versions(_names(params, "tv"), 0, (season, episode), state, choice=choice,
+                              runtime=_episode_minutes(tmdb_id, season, episode))
     # i verze v nižší kvalitě, než je nastavená (až za ostatními, s poznámkou): starší seriály jinou nemají
     versions = versions + list(state.get("lower") or [])
     cards = [_version_card(version, state, choice) for version in versions]
@@ -2664,7 +2710,8 @@ def _tmdb_next_episode(lib, choice, state, early=False, last=0):
         if "1" not in episodes:
             return None
     new_choice = "tv:%s:%d:%d" % (tmdb_id, following[0], following[1])
-    versions = _episode_versions([info["title"], info.get("orig") or ""], following, state, new_choice)
+    versions = _episode_versions([info["title"], info.get("orig") or ""], following, state, new_choice,
+                                 runtime=_episode_minutes(tmdb_id, following[0], following[1], episodes))
     if not versions:
         return None
     card = _version_card(versions[0], state, new_choice)

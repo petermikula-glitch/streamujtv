@@ -4913,3 +4913,29 @@ def test_series_episode_can_be_downloaded_and_plays_in_lower_quality_when_nothin
     result = api(season["target"]["call"], **season["target"]["params"])
     assert result["message"].startswith("Zařazeno ke stažení: 2 dílů") and result["start"] is True
     assert set(app_api._downloads()) == {low1["id"], low2["id"], good3["id"]}
+
+
+def test_episode_file_of_a_very_different_length_is_taken_only_when_nothing_else_exists(api, monkeypatch):
+    # Díl má podle TMDB 45 minut: dvouminutová ukázka ani pětihodinový soubor s celou řadou to nejsou.
+    # Pustí se soubor, který délkou odpovídá; „divný“ až tehdy, když jiný není (TMDB se taky může mýlit).
+    api("settings_set", tmdb_key="k" * 32, prefer_quality="best", min_quality="")
+    clip, whole = _web(81, "Archa S01E01 CZ 1080p", 120, "50 MB"), _web(82, "Archa S01E01 CZ 2160p", 18000, "20 GB")
+    right, double = _web(83, "Archa S01E01 CZ 720p", 2640, "900 MB"), _web(84, "Archa S01E02-E03 CZ 720p", 5300, "2 GB")
+    only_clip = _web(85, "Archa S01E04 CZ", 130, "60 MB")
+    _fake_tmdb(monkeypatch, {
+        "/tv/77": {"id": 77, "name": "Archa", "seasons": [{"season_number": 1, "name": "1. řada"}]},
+        "/tv/77/season/1": {"episodes": [{"episode_number": n, "name": "Díl %d" % n, "runtime": 45} for n in (1, 2, 3, 4)]},
+    })
+    _catalogue_search(monkeypatch, {"Archa S01E01": [whole, clip, right], "Archa S01E02": [double],
+                                    "Archa S01E04": [only_clip]})
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    show = {"kind": "tv", "id": 77, "title": "Archa", "year": 1996, "poster": "", "orig": ""}
+    first = api("discover_episode_play", season=1, episode=1, **show)
+    assert first["track"] == right["id"]                                     # ne 4K soubor s celou řadou
+    cards = api("discover_episode", season=1, episode=1, **show)["items"]    # ve výběru verze jsou vidět, označené
+    assert cards[0]["target"]["params"]["vid"] == right["id"]
+    assert [card["subtitle"].startswith("jiná délka, než má díl") for card in cards] == [False, True, True]
+    assert api("discover_episode_play", season=1, episode=2, **show)["track"] == double["id"]   # dvojdíl je v pořádku
+    assert api("discover_episode_play", season=1, episode=4, **show)["track"] == only_clip["id"]   # jiný není
+    picked = api("play", vid=whole["id"], web_result=whole, choice="tv:77:1:1")                  # ručně vybraná platí
+    assert api("discover_episode_play", season=1, episode=1, **show)["track"] == picked["track"]
