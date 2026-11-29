@@ -73,10 +73,7 @@ def _tool(api, title):
 def _section(api, name):
     """Řady jedné sekce hlavní obrazovky: {název řady: karty}. Mřížka dlaždic je víc řad pod jedním
     nadpisem (další jsou bez nadpisu) – tady se spojí do jedné."""
-    if name in ("movies", "series"):   # složky sekce Objevuj mají vlastní obrazovku
-        section = api("discover_home", kind="tv" if name == "series" else "movie")
-    else:
-        section = next(item for item in api("home")["sections"] if item["id"] == name)
+    section = next(item for item in api("home")["sections"] if item["id"] == name)
     rows, last = {}, ""
     for row in section["rows"]:
         last = row["title"] or last
@@ -87,35 +84,33 @@ def _section(api, name):
 def test_empty_home_leads_to_login_and_always_offers_television_and_tools(api):
     home = api("home")
     sections = home["sections"]
-    assert [(section["id"], section["title"]) for section in sections] == [
-        ("favorites", "Oblíbené"), ("progress", "Rozkoukané"), ("downloads", "Stažené"), ("discover", "Objevuj"),
-        ("ivysilani", "iVysílání"), ("tools", "Nástroje")]
-    assert home["start"] == 3                              # nic oblíbeného ani rozkoukaného: začíná se v Objevuj
+    assert [(section["id"], section["title"], section["icon"]) for section in sections] == [
+        ("favorites", "Oblíbené", "section_favorites"), ("progress", "Rozkoukané", "section_progress"),
+        ("downloads", "Stažené", "section_downloads"), ("movies", "Filmy", "section_movies"),
+        ("series", "Seriály", "section_series"), ("ivysilani", "iVysílání", "section_ivysilani"),
+        ("tools", "Nástroje", "section_tools")]
+    assert home["start"] == 3                              # nic oblíbeného ani rozkoukaného: začíná se ve Filmech
     saved = _section(api, "downloads")                     # stažené mají vlastní sekci v postranní nabídce
     assert list(saved) == ["Stažené", "Úložiště"] and _titles(saved["Stažené"]) == ["Zatím nic staženého"]
-    assert _titles(saved["Úložiště"]) == ["Kam stahovat"] and sections[2]["icon"] == "section_downloads"
-    discover = _section(api, "discover")                   # dvě složky a hledání; přihlášení, dokud účet chybí
-    assert list(discover) == ["Začínáme", "Objevuj"] and _titles(discover["Objevuj"]) == ["Filmy", "Seriály", "Hledat"]
-    assert discover["Začínáme"][0]["target"] == {"type": "settings"}
-    assert discover["Objevuj"][0]["target"] == {"type": "page", "call": "discover_home", "params": {"kind": "movie"},
-                                                "title": "Filmy"}
-    assert discover["Objevuj"][1]["target"]["params"] == {"kind": "tv"} and sections[3]["rows"][1]["tiles"] is True
-    assert api("discover_home", kind="tv")["title"] == "Seriály"
-    films, series = _section(api, "movies"), _section(api, "series")     # obsah složek: mřížky dlaždic jako dřív
-    assert list(films) == ["Objevuj filmy"]                # stažené jsou v postranní nabídce, ne tady
-    assert list(series) == ["Objevuj seriály"]
-    grid = [row for row in api("discover_home", kind="movie")["rows"] if row.get("tiles")]   # velké dlaždice po třech
-    assert [(row["title"], len(row["items"])) for row in grid] == [("Objevuj filmy", 3), ("", 3), ("", 3)]
-    assert _titles(films["Objevuj filmy"])[:3] == ["Vše na Přehraj.to", "Nově na Přehraj.to", "Novinky"]   # bez „S dabingem“
-    assert films["Objevuj filmy"][0]["target"] == {"type": "list", "call": "discover_index", "params": {"kind": "movie"},
-                                                   "title": "Filmy na Přehraj.to", "poster": True}
-    assert films["Objevuj filmy"][0]["subtitle"] == "Seznam se plní sám na pozadí"
-    assert _titles(films["Objevuj filmy"]) == ["Vše na Přehraj.to", "Nově na Přehraj.to", "Novinky",
-                                                "Populární", "Nejlépe hodnocené", "Podle roku", "Podle žánru",
-                                                "Československé", "Hledat"]      # „z mého účtu“ vlastník nechce
-    assert _titles(series["Objevuj seriály"])[-1] == "Hledat"
-    assert series["Objevuj seriály"][5]["target"] == {"type": "list", "call": "discover_years",
-                                                      "params": {"kind": "tv"}, "title": "Seriály podle roku"}
+    assert _titles(saved["Úložiště"]) == ["Kam stahovat"]
+    # Filmy a Seriály jsou přímo v postranní nabídce (dřív složky sekce Objevuj): pět dlaždic, nic se neopakuje.
+    films, series = _section(api, "movies"), _section(api, "series")
+    assert list(films) == ["Začínáme", "Filmy"] and list(series) == ["Seriály"]   # přihlášení, dokud účet chybí
+    assert films["Začínáme"][0]["target"] == {"type": "settings"}
+    grid = [row for row in sections[3]["rows"] if row.get("tiles")]         # velké dlaždice po třech
+    assert [(row["title"], len(row["items"])) for row in grid] == [("Filmy", 3), ("", 2)]
+    assert _titles(films["Filmy"]) == ["Všechny", "Nově přidané", "Žánry", "Roky", "České a slovenské"]
+    assert _titles(series["Seriály"]) == _titles(films["Filmy"])
+    assert films["Filmy"][0]["target"] == {"type": "list", "call": "discover_index", "params": {"kind": "movie"},
+                                           "title": "Filmy na Přehraj.to", "poster": True}
+    assert films["Filmy"][0]["subtitle"] == "Seznam se plní sám na pozadí"
+    assert films["Filmy"][1]["target"]["call"] == "discover_fresh"
+    assert series["Seriály"][3]["target"] == {"type": "list", "call": "discover_years",
+                                              "params": {"kind": "tv"}, "title": "Seriály podle roku"}
+    assert series["Seriály"][4]["target"] == {"type": "list", "call": "discover", "poster": True,   # rovnou výpis
+                                              "params": {"kind": "tv", "origin": "CZ|SK|XC"},
+                                              "title": "Československé seriály"}
+    assert api("discover_home", kind="tv")["title"] == "Seriály"            # totéž jako samostatná obrazovka
     assert _titles(_section(api, "favorites")["Oblíbené"]) == ["Zatím nic"]          # prázdné sekce napoví, co s nimi
     assert _titles(_section(api, "progress")["Rozkoukané"]) == ["Nic rozkoukaného"]
     television = _section(api, "ivysilani")                  # jen věci z iVysílání
@@ -153,7 +148,7 @@ def test_catalogue_rows_lists_and_search(api):
     assert [item["title"] for item in film["menu"]] == [
         "Přehrát", "Přehrát od začátku", "Stáhnout na disk", "Označit jako zhlédnuté", "Odebrat z Rozkoukaných",
         "Opravit přiřazení", "Přidat do oblíbených"]
-    assert rows["Objevuj filmy"][-1]["icon"] == "search"              # dlaždice bez obrázku nese ikonu
+    assert rows["Filmy"][2]["icon"] == "discover_genre:movies"        # dlaždice bez obrázku nese ikonu
     assert _section(api, "series")["Nově přidané z účtu"][0]["target"] == {"type": "list", "call": "show", "params": {"key": "show:archa"},
                                             "title": "Archa"}
 
@@ -693,9 +688,6 @@ def test_discover_lists_come_from_tmdb(api, monkeypatch):
     genres = api("discover_genres", kind="movie", origin="CZ|SK|XC")["items"]
     assert _titles(genres) == ["Komedie", "Drama"] and genres[0]["icon"] == "genre_35:movies"   # ilustrace žánru
     assert genres[0]["target"]["params"] == {"kind": "movie", "genre": "35", "origin": "CZ|SK|XC"}
-    special = api("discover_czechoslovak", kind="tv")["items"]
-    assert _titles(special) == ["Všechny", "Podle roku", "Podle žánru"]                # Všechny (seřadit jde v nich)
-    assert special[0]["target"]["params"] == {"kind": "tv", "origin": "CZ|SK|XC"}
 
 
 def _web(vid, title, duration=0, size="", quality=""):
@@ -1407,7 +1399,7 @@ def test_hero_and_watch_next_follow_the_last_unfinished_video(api):
         lib.ivys_touch("777", "9", "Díl 3", "Vyprávěj", "https://img/v.jpg", now=3000)
         lib.ivys_record_play("777", 600, 3000, now=3000)
     sections = {section["id"]: section for section in api("home")["sections"]}
-    assert "hero" not in sections["discover"] and "hero" not in sections["tools"]   # tam jsou dlaždice
+    assert "hero" not in sections["movies"] and "hero" not in sections["tools"]     # tam jsou dlaždice
     television = sections["ivysilani"]["hero"]
     assert (television["title"], television["subtitle"]) == ("Vyprávěj · Díl 3", "iVysílání · zbývá 40 min")
     assert television["image"] == "https://img/v.jpg"
@@ -2032,9 +2024,8 @@ def test_first_run_offers_the_guide_and_poster_lists_announce_their_shape(api):
     api("settings_set", onboarded=True)
     assert api("home")["welcome"] is False
     tiles = _section(api, "movies")
-    assert tiles["Objevuj filmy"][0]["target"]["poster"] is True              # výpis plakátů
-    grid = [card for row in api("discover_home", kind="movie")["rows"] if row.get("tiles") for card in row["items"]]
-    assert next(card for card in grid if card["title"] == "Podle roku")["target"].get("poster") is None   # dlaždice
+    assert tiles["Filmy"][0]["target"]["poster"] is True                      # výpis plakátů
+    assert next(card for card in tiles["Filmy"] if card["title"] == "Roky")["target"].get("poster") is None   # dlaždice
     assert "poster" not in _tool(api, "Nastavení")["target"]
 
 
@@ -2561,14 +2552,16 @@ def test_favourites_and_start_section_cover_both_sources(api, monkeypatch):
 
 
 def test_discover_section_loads_popular_rows_on_demand(api, monkeypatch):
-    assert [row["title"] for row in api("home")["sections"][3]["rows"]] == ["Začínáme", "Objevuj"]   # bez klíče TMDB
+    assert [row["title"] for row in api("home")["sections"][3]["rows"]] == ["Začínáme", "Filmy", ""]   # bez klíče TMDB
     api("settings_set", tmdb_key="k" * 32)
     lazy = [row for row in api("home")["sections"][3]["rows"] if row.get("call")]
     assert [(row["title"], row["params"], row["poster"], row["items"]) for row in lazy] == [
-        ("Nově na Přehraj.to", {}, True, []),
-        ("Právě populární filmy", {"kind": "movie", "category": "popular"}, True, []),
-        ("Právě populární seriály", {"kind": "tv", "category": "popular"}, True, [])]
-    assert api(lazy[0]["call"]) == {"items": [], "hide": True}               # nic nového: řada se neukáže
+        ("Nově přidané", {"kind": "movie"}, True, []),
+        ("Právě populární", {"kind": "movie", "category": "popular"}, True, [])]
+    shows = [row for row in api("home")["sections"][4]["rows"] if row.get("call")]   # sekce Seriály stejně
+    assert [(row["title"], row["params"]) for row in shows] == [
+        ("Nově přidané", {"kind": "tv"}), ("Právě populární", {"kind": "tv", "category": "popular"})]
+    assert api(lazy[0]["call"], **lazy[0]["params"]) == {"items": [], "hide": True}   # nic nového: řada se neukáže
     lazy = lazy[1:]
     films = [{"id": n, "title": "Film %d" % n, "release_date": "2024-01-01", "poster_path": "/p%d.jpg" % n}
              for n in range(1, 31)]
@@ -3853,12 +3846,12 @@ def test_guide_describes_the_app_with_the_names_it_really_uses(api, monkeypatch)
         if choice["id"] == "pcm_soft":
             assert choice["title"] in text
     for words in ("Odebrat z Rozkoukaných", "Opravit přiřazení", "Označit jako zhlédnuté", "Stáhnout na disk",
-                  "Verze na Přehraj.to", "Vše na Přehraj.to", "Nově na Přehraj.to", "Hledat ručně",
+                  "Verze na Přehraj.to", "Právě populární", "Hledat ručně",
                   "Kam stahovat", "Přesunout vše na jiný disk", "Zkouška Přehraj.to", "Zkontrolovat aktualizace",
                   "Povolit zálohu, která přežije odinstalaci", "Velikost a pozadí", "Výstup zvuku", "Posun zvuku",
                   app_api.app_discover.OWN_PREFS % "filmu", "Podle nastavení aplikace", "vlastní nastavení"):
         assert words in text, words
-    api("settings_set", tmdb_key="k" * 32)                                   # dlaždice výpisů Objevuj
+    api("settings_set", tmdb_key="k" * 32)                                   # dlaždice sekcí Filmy a Seriály
     for tile in app_api.app_discover.home_tiles("movie"):
         assert tile["title"] in text, tile["title"]
 
@@ -4247,11 +4240,12 @@ def test_dubbed_titles_come_first_and_everything_found_can_be_browsed(api, monke
     assert _titles(api("discover_index", kind="tv")["items"]) == ["Seřadit", "Seriál"]
     assert len(api("discover_index")["items"]) == 6                          # filmy i seriály dohromady (+ Seřadit)
     tile = index.catalogue_tile("movie")
-    assert tile["subtitle"] == "K mání 4 – seznam se plní sám" and tile["target"]["call"] == "discover_index"
-    tiles = _section(api, "discover")["Objevuj"]                             # v Objevuj: filmy i seriály dohromady
-    assert _titles(tiles) == ["Filmy", "Seriály", "Všechny filmy a seriály", "Hledat"]
-    assert tiles[2]["subtitle"] == "K mání 5 · seřadit podle hodnocení nebo roku"
-    assert (tiles[2]["target"]["call"], tiles[2]["target"]["params"]) == ("discover_index", {})
+    assert (tile["title"], tile["subtitle"]) == ("Všechny", "K mání 4 · seřadit podle hodnocení, roku…")
+    assert tile["target"]["call"] == "discover_index"
+    assert _section(api, "movies")["Filmy"][0]["subtitle"] == tile["subtitle"]   # první dlaždice sekce Filmy
+    choices = api("index_sorts", kind="movie")["filters"][0]["options"]
+    assert [option["title"] for option in choices] == ["Doporučené (jazyk a kvalita)", "Podle hodnocení",
+                                                        "Podle roku (nejnovější)", "Podle oblíbenosti"]
     everything_list = api("discover_index")
     assert (everything_list["items"][0]["subtitle"], everything_list["count"]) == ("Doporučené (jazyk a kvalita)", "5 titulů")
     monkeypatch.setattr(index, "INDEX_PAGE", 3)

@@ -268,7 +268,7 @@ async function loadHome() {
 
 const DROP_ROW = 10;        // tolik položek jedné řady nejvýš v podnabídce
 const SUB_ITEMS = 12;       // tolik položek výpisu nejvýš v podnabídce další úrovně (pak „Zobrazit vše“)
-const DROP_DEPTH = 3;       // úrovně podnabídek (Objevuj → Filmy → Podle žánru); jednotlivé filmy se nerozbalují
+const DROP_DEPTH = 3;       // úrovně podnabídek (Filmy → Žánry → Komedie); jednotlivé filmy se nerozbalují
 const SUB_TTL = 5 * 60 * 1000;
 // Klidné ovládání myší: podnabídka se otevře, až se nad položkou chvíli zůstane; přepnutí na jinou, když už
 // nějaká otevřená je, čeká déle (šikmý pohyb myši do otevřené podnabídky ji nezavře); nabídka se zavře až

@@ -92,7 +92,7 @@ class AccountStep : WelcomeStep() {
 class CatalogStep : WelcomeStep() {
     override fun onCreateGuidance(savedInstanceState: Bundle?) = guidance(
         "Plakáty a objevování",
-        "Klíč TMDB doplní plakáty a hodnocení a zapne Objevuj – filmy a seriály podle roku, žánru nebo " +
+        "Klíč TMDB doplní plakáty a hodnocení a zapne sekce Filmy a Seriály – výpisy podle roku, žánru nebo " +
             "novinek. Je zdarma: založte si účet na themoviedb.org a v jeho nastavení zvolte API.",
         "krok 2 ze 3", R.drawable.guide_catalog,
     )
@@ -100,7 +100,7 @@ class CatalogStep : WelcomeStep() {
     override fun onCreateActions(actions: MutableList<GuidedAction>, savedInstanceState: Bundle?) {
         field(actions, 1, "Klíč TMDB", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         button(actions, NEXT, "Pokračovat")
-        button(actions, SKIP, "Přeskočit", "Bez klíče zůstane Objevuj prázdné")
+        button(actions, SKIP, "Přeskočit", "Bez klíče zůstanou Filmy a Seriály prázdné")
     }
 
     override fun onGuidedActionClicked(action: GuidedAction) {

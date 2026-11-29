@@ -552,6 +552,8 @@ def _card_fields(item):
               "o": item.get("original_title") or item.get("original_name") or "",
               "y": int(date[:4]) if date[:4].isdigit() else 0, "rd": date[:10],
               "p": item.get("poster_path") or "", "v": int(round((item.get("vote_average") or 0) * 10))}
+    if item.get("popularity"):
+        fields["pp"] = round(float(item["popularity"]), 1)   # oblíbenost podle TMDB (řazení výpisu Všechny)
     if item.get("_fresh"):
         fields["f"] = int(time.time())   # titul z nabídky samotného Přehraj.to: počítá se jako nově přidaný
     return fields
@@ -586,13 +588,13 @@ def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=
         old = old if isinstance(old, dict) else {}
         if not searched and old.get("r") == AVAILABLE_RULES and "n" in old:
             kept = dict(old)
-            kept.update({name: value for name, value in (extra or {}).items() if name in ("t", "o", "y", "rd", "p", "v")})
+            kept.update({name: value for name, value in (extra or {}).items() if name in ("t", "o", "y", "rd", "p", "v", "pp")})
             if television is not None:
                 kept["iv"], kept["its"] = television, now
             lib.set_kv(key, json.dumps(kept))
             return
         # údaje pro kartu a souhrn zůstávají, dokud je nepřepíše čerstvější
-        entry.update({name: old[name] for name in ("t", "o", "y", "rd", "p", "v", "d", "q", "s", "f") if name in old})
+        entry.update({name: old[name] for name in ("t", "o", "y", "rd", "p", "v", "pp", "d", "q", "s", "f") if name in old})
         entry.update(extra or {})
         misses = int(old.get("miss") or 0)
         again = bool(misses) and now - int(old.get("ts") or 0) < MISS_TTL / 2
@@ -1337,48 +1339,30 @@ def discover_genres(params):
     return {"items": cards, "next": None}
 
 
-def discover_czechoslovak(params):
-    """Česká a slovenská tvorba: všechny (seřazené podle hodnocení nebo roku), podle roku a podle žánru."""
-    kind = _kind(params)
-    name = "Československé %s" % _plural(kind).lower()
-    origin = {"kind": kind, "origin": CZECHOSLOVAK}
-    cards = [
-        api._card("Všechny", api._target("list", "discover", origin, name),
-                  "Seřadit jde podle hodnocení nebo roku", icon="all"),
-        api._card("Podle roku", api._target("list", "discover_years", origin, name + " podle roku"), icon="year"),
-        api._card("Podle žánru", api._target("list", "discover_genres", origin, name + " podle žánru"),
-                  icon="folder:series" if kind == "tv" else "folder:movies"),
-    ]
-    return {"items": cards, "next": None}
-
-
 def _plural(kind):
     return "Seriály" if kind == "tv" else "Filmy"
 
 
 def home_tiles(kind):
-    """Dlaždice řady „Objevuj filmy / seriály“ na hlavní obrazovce."""
+    """Dlaždice sekce Filmy / Seriály: pět způsobů, jak se k titulu dostat – nic se neopakuje.
+
+    Dřív jich bylo devět: Populární, Nejlépe hodnocené a Novinky byly tytéž tituly v jiném pořadí
+    (to teď volí Seřadit ve výpisu Všechny; právě populární jsou v řadě pod dlaždicemi), „Nově na
+    Přehraj.to“ a „Novinky“ se pletly a Hledat je lupa nahoře na každé obrazovce."""
     name = _plural(kind)
     icon = "series" if kind == "tv" else "movies"
-    # co je na Přehraj.to, výběry a třídění (výpis „S dabingem“ vlastník nechce)
     return [
         api.app_index.catalogue_tile(kind),
-        api._card("Nově na Přehraj.to", api._target("list", "discover_fresh", {"kind": kind},
-                                                    "%s nově na Přehraj.to" % name), "Co přibylo v posledních týdnech",
+        api._card("Nově přidané", api._target("list", "discover_fresh", {"kind": kind},
+                                              "%s nově na Přehraj.to" % name), "Co přibylo v posledních týdnech",
                   icon="discover_new:" + icon),
-        api._card("Novinky", api._target("list", "discover", {"kind": kind, "category": "recent"},
-                                         "%s – novinky" % name), "Právě vysílané" if kind == "tv" else "Poslední 3 měsíce",
-                  icon="discover_new:" + icon),
-        api._card("Populární", api._target("list", "discover", {"kind": kind, "category": "popular"},
-                                           "%s – populární" % name), icon="discover_popular:" + icon),
-        api._card("Nejlépe hodnocené", api._target("list", "discover", {"kind": kind, "category": "top_rated"},
-                                                   "%s – nejlépe hodnocené" % name), icon="discover_top:" + icon),
-        api._card("Podle roku", api._target("list", "discover_years", {"kind": kind}, "%s podle roku" % name),
-                  icon="discover_year:" + icon),
-        api._card("Podle žánru", api._target("list", "discover_genres", {"kind": kind}, "%s podle žánru" % name),
+        api._card("Žánry", api._target("list", "discover_genres", {"kind": kind}, "%s podle žánru" % name),
                   icon="discover_genre:" + icon),
-        api._card("Československé", api._target("list", "discover_czechoslovak", {"kind": kind},
-                                                "Československé %s" % name.lower()), "Česko a Slovensko",
+        api._card("Roky", api._target("list", "discover_years", {"kind": kind}, "%s podle roku" % name),
+                  icon="discover_year:" + icon),
+        # česká a slovenská tvorba: rovnou výpis (řazení má dlaždice Seřadit), bez další nabídky
+        api._card("České a slovenské", api._target("list", "discover", {"kind": kind, "origin": CZECHOSLOVAK},
+                                                   "Československé %s" % name.lower()), "Česko a Slovensko",
                   icon="discover_czechoslovak:" + icon),
     ]
 
@@ -3179,7 +3163,7 @@ def discover_person(params):
 ACTIONS = {
     "favorites": favorites, "favorite_toggle": favorite_toggle,
     "discover": discover, "discover_years": discover_years, "discover_genres": discover_genres,
-    "discover_czechoslovak": discover_czechoslovak, "discover_sorts": discover_sorts, "discover_title": discover_title,
+    "discover_sorts": discover_sorts, "discover_title": discover_title,
     "discover_season": discover_season, "discover_episode": discover_episode, "discover_check": discover_check,
     "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,

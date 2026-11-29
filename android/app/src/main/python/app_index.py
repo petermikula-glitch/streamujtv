@@ -520,7 +520,7 @@ def _fresh(kind=None):
 
 FRESH_SORTER = (("added", "Podle data přidání"), ("rating", "Podle hodnocení"), ("new", "Podle roku (nejnovější)"))
 INDEX_SORTER = (("best", "Doporučené (jazyk a kvalita)"), ("rating", "Podle hodnocení"),
-                ("new", "Podle roku (nejnovější)"))
+                ("new", "Podle roku (nejnovější)"), ("popular", "Podle oblíbenosti"))
 
 
 def _sorted_rows(rows, sort):
@@ -530,6 +530,9 @@ def _sorted_rows(rows, sort):
         return sorted(rows, key=lambda row: int(row[-1].get("v") or 0), reverse=True)
     if sort == "new":
         return sorted(rows, key=lambda row: row[-1].get("rd") or "%04d" % int(row[-1].get("y") or 0), reverse=True)
+    if sort == "popular":
+        # oblíbenost podle TMDB, jak ji seznam zná od posledního ověření; titul, u kterého ji ještě nezná, až za ostatní
+        return sorted(rows, key=lambda row: float(row[-1].get("pp") or 0), reverse=True)
     return rows
 
 
@@ -581,12 +584,15 @@ def discover_fresh(params):
 
 
 def discover_fresh_row(params):
-    """Řada „Nově na Přehraj.to“ na hlavní obrazovce; prázdná se neukazuje (``hide``)."""
-    cards = _fresh_cards(limit=api.HOME_ROW)
+    """Řada „Nově přidané“ v sekci Filmy / Seriály (``kind``); prázdná se neukazuje (``hide``)."""
+    kind = params.get("kind") if params.get("kind") in ("movie", "tv") else None
+    cards = _fresh_cards(kind, limit=api.HOME_ROW)
     if not cards:
         return {"items": [], "hide": True}
-    cards.append(api._card("Zobrazit vše", api._target("list", "discover_fresh", {}, "Nově na Přehraj.to"),
-                           "Filmy a seriály, které přibyly", icon="all"))
+    name = {"movie": "Filmy", "tv": "Seriály"}.get(kind, "Filmy a seriály")
+    cards.append(api._card("Zobrazit vše", api._target("list", "discover_fresh", {"kind": kind} if kind else {},
+                                                       "%s nově na Přehraj.to" % name),
+                           "%s, které přibyly" % name, icon="all"))
     return {"items": cards}
 
 
@@ -641,22 +647,13 @@ def discover_index(params):
                      "první tituly se objeví během pár minut."}
 
 
-def everything_tile():
-    """Dlaždice „Všechny filmy a seriály“ v sekci Objevuj: celý seznam dostupných titulů dohromady."""
-    count = len(_catalogued())
-    return api._card("Všechny filmy a seriály", api._target("list", "discover_index", {},
-                                                            "Filmy a seriály na Přehraj.to"),
-                     "K mání %d · seřadit podle hodnocení nebo roku" % count if count
-                     else "Seznam se plní sám na pozadí", icon="all")
-
-
 def catalogue_tile(kind):
-    """Dlaždice „Vše na Přehraj.to“ pro obrazovku Filmy / Seriály: kolik titulů už seznam zná."""
+    """Dlaždice „Všechny“ sekce Filmy / Seriály: celý seznam dostupných titulů; kolik jich už zná."""
     count = len(_catalogued(kind))
     name = "Seriály" if kind == "tv" else "Filmy"
-    return api._card("Vše na Přehraj.to", api._target("list", "discover_index", {"kind": kind},
-                                                      "%s na Přehraj.to" % name),
-                     "K mání %d – seznam se plní sám" % count if count else "Seznam se plní sám na pozadí",
+    return api._card("Všechny", api._target("list", "discover_index", {"kind": kind},
+                                            "%s na Přehraj.to" % name),
+                     "K mání %d · seřadit podle hodnocení, roku…" % count if count else "Seznam se plní sám na pozadí",
                      icon="all:" + ("series" if kind == "tv" else "movies"))
 
 

@@ -43,7 +43,7 @@ class MainActivity : FragmentActivity() {
 }
 
 /**
- * Hlavní obrazovka: postranní nabídka se sekcemi (Oblíbené, Rozkoukané, Objevuj, iVysílání, Nástroje).
+ * Hlavní obrazovka: postranní nabídka se sekcemi (Oblíbené, Rozkoukané, Stažené, Filmy, Seriály, iVysílání, Nástroje).
  * Každá sekce je stránka s vlastními řadami karet. Obsah i názvy sekcí dodává logika v Pythonu
  * (akce `home`). Vedle tlačítka hledání je aktivní profil; kliknutím se přepíná.
  */
@@ -350,7 +350,7 @@ class MainFragment : BrowseSupportFragment(), RowsHost {
                 pages.setItems(fresh.mapIndexed { index, section ->
                     PageRow(HeaderItem(index.toLong(), section.title))
                 }, null)
-                // po spuštění rovnou sekce, ve které něco je (Oblíbené, jinak Rozkoukané, jinak Objevuj)
+                // po spuštění rovnou sekce, ve které něco je (Oblíbené, jinak Rozkoukané, jinak Filmy)
                 val start = data.optInt("start")
                 if (!loadedOnce && !started && start in 1 until fresh.size) setSelectedPosition(start, false)
             }

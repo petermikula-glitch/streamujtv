@@ -14,7 +14,7 @@ TOPICS = (
 Aplikace se ovládá ovladačem televize: šipkami se vybírá, OK potvrzuje, Zpět vrací o krok. \
 Podržením tlačítka Zpět se z kterékoli obrazovky vrátíte rovnou do hlavní nabídky.
 
-Vlevo je pět sekcí: Oblíbené, Rozkoukané, Objevuj, iVysílání a Nástroje. Nahoře vlevo je lupa (hledání) \
+Vlevo je sedm sekcí: Oblíbené, Rozkoukané, Stažené, Filmy, Seriály, iVysílání a Nástroje. Nahoře vlevo je lupa (hledání) \
 a vedle ní profil, který se právě dívá. Hledat hlasem: v Hledat vyberte tlačítko mikrofonu vedle pole \
 a řekněte název. Tlačítko mikrofonu přímo na ovladači si na Google TV bere Asistent Google; \
 na ovladačích s tlačítkem Hledat to tlačítko otevře hledání v aplikaci a rovnou poslouchá.
@@ -27,31 +27,31 @@ a Opravit přiřazení.
 dabing (CZ, SK) a jestli je k mání ve 4K."""),
 
     ("Hledání", "Filmy, herci, režiséři", "search", """\
-Hledání otevřete lupou vlevo nahoře (je na každé obrazovce) nebo dlaždicí Hledat v sekci Objevuj.
+Hledání otevřete lupou vlevo nahoře (je na každé obrazovce).
 
 Hledá se najednou ve vašich videích, v iVysílání, na Přehraj.to a (s klíčem TMDB) mezi filmy a seriály. \
-Stačí i jméno herce nebo režiséra: aplikace nabídne osobu a po otevření její filmy a seriály, které \
-jsou k mání.
+Stačí i jméno herce nebo režiséra, klidně jen příjmení: aplikace nabídne osobu a rovnou její \
+nejznámější tituly; po otevření osoby její filmy a seriály, které jsou k mání (jdou seřadit).
 
 Naposledy hledané výrazy si aplikace pamatuje a nabídne je znovu.
 
 Když film na Přehraj.to pod českým názvem není, zkuste původní název – nebo na stránce titulu \
 tlačítko Další → Hledat ručně."""),
 
-    ("Objevuj: filmy a seriály", "Žánry, roky, novinky", "all", """\
-Sekce Objevuj nabízí filmy a seriály podle databáze TMDB. Potřebuje klíč TMDB (je zdarma, zadává se \
+    ("Filmy a seriály", "Všechny, žánry, roky", "all", """\
+Sekce Filmy a Seriály nabízejí tituly podle databáze TMDB. Potřebují klíč TMDB (je zdarma, zadává se \
 v Nastavení).
 
-Dlaždice Filmy a Seriály vedou na výpisy: Vše na Přehraj.to, Nově na Přehraj.to, Novinky, \
-Populární, Nejlépe hodnocené, Podle roku, Podle žánru a Československé. Dlaždice Všechny filmy a seriály \
-ukáže všechno, co aplikace na Přehraj.to a v iVysílání našla, dohromady.
+Každá má pět dlaždic: Všechny (vše, co aplikace na Přehraj.to a v iVysílání našla), Nově přidané \
+(co tam přibylo v posledních týdnech), Žánry, Roky a České a slovenské. Pod dlaždicemi jsou řady \
+Nově přidané a Právě populární.
 
 Výpisy ukazují jen tituly, které opravdu jsou k mání na Přehraj.to nebo v iVysílání. Aplikace to \
 ověřuje na pozadí, proto se nový výpis chvíli plní – řádek dole říká, kolik titulů zbývá ověřit. \
 Co se jednou ověří, zůstává.
 
-První karta každého výpisu je Seřadit: podle hodnocení, roku nebo oblíbenosti (u novinek podle data \
-přidání). Výpis se jen přeskládá, tituly v něm zůstávají tytéž. Na kartě je i počet titulů ve výpisu – \
+První karta každého výpisu je Seřadit: podle hodnocení, roku nebo oblíbenosti (u nově přidaných podle \
+data přidání). Nejlépe hodnocené nebo nejnovější tituly tak najdete ve výpisu Všechny. Výpis se jen přeskládá, tituly v něm zůstávají tytéž. Na kartě je i počet titulů ve výpisu – \
 „zatím“, dokud se ještě ověřuje.
 
 Přehraj.to počet dotazů omezuje. Když jich je moc, ověřování si dá přestávku a pokračuje samo; \
@@ -180,7 +180,7 @@ kde se to dřív nepovedlo.
 Když aplikace soubor přiřadí ke špatnému filmu nebo dílu, podržte OK na kartě a zvolte \
 „Opravit přiřazení“.
 
-Klíč TMDB (zdarma na themoviedb.org) se zadává tamtéž. Bez něj nefunguje sekce Objevuj."""),
+Klíč TMDB (zdarma na themoviedb.org) se zadává tamtéž. Bez něj nefungují sekce Filmy a Seriály."""),
 
     ("Profily", "Každý má své", "favorites:history", """\
 Každý profil má vlastní Rozkoukané, Oblíbené, Moje pořady z iVysílání, předvolby jazyka a kvality \

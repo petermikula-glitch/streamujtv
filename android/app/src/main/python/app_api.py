@@ -773,8 +773,8 @@ def home(params):
     """Hlavní obrazovka: sekce postranní nabídky, každá se svými řadami karet.
 
     ``{"sections": [{"id", "title", "rows": [{"title", "items"}]}], "start", "pending"}``. Sekce: Oblíbené
-    a Rozkoukané (filmy a seriály z Přehraj.to i z iVysílání pohromadě), Stažené, Objevuj (složky Filmy
-    a Seriály), iVysílání a Nástroje. ``start`` je sekce, kterou aplikace po spuštění otevře: první, ve které něco je.
+    a Rozkoukané (filmy a seriály z Přehraj.to i z iVysílání pohromadě), Stažené, Filmy, Seriály,
+    iVysílání a Nástroje. ``start`` je sekce, kterou aplikace po spuštění otevře: první, ve které něco je.
     """
     settings = _settings()
     with _library() as lib:
@@ -782,7 +782,8 @@ def home(params):
         empty = not lib.count_videos(visible_only=True)
         own = {"favorites": _favorite_rows(lib, state), "progress": _progress_rows(lib, state),
                "downloads": _download_rows(lib, state),
-               "discover": _discover_rows(empty and not settings.get("username"))}
+               "movies": _movie_rows(lib, state, empty and not settings.get("username")),
+               "series": _show_rows(lib, state)}
         # prázdná sekce má jen nápovědu: po spuštění se otevře první, ve které něco je
         filled = [name for name in ("favorites", "progress") if not own[name][0].get("hint")]
         television = _ivysilani_rows(lib)
@@ -811,14 +812,15 @@ def home(params):
     sections = [{"id": "favorites", "title": "Oblíbené", "icon": "section_favorites", "rows": own["favorites"]},
                 {"id": "progress", "title": "Rozkoukané", "icon": "section_progress", "rows": own["progress"]},
                 {"id": "downloads", "title": "Stažené", "icon": "section_downloads", "rows": own["downloads"]},
-                {"id": "discover", "title": "Objevuj", "icon": "section_discover", "rows": own["discover"]},
+                {"id": "movies", "title": "Filmy", "icon": "section_movies", "rows": own["movies"]},
+                {"id": "series", "title": "Seriály", "icon": "section_series", "rows": own["series"]},
                 {"id": "ivysilani", "title": "iVysílání", "icon": "section_ivysilani", "rows": television},
                 {"id": "tools", "title": "Nástroje", "icon": "section_tools", "rows": tools}]
     for section in sections:
         if heroes.get(section["id"]):
             section["hero"] = heroes[section["id"]]   # velký panel s naposledy rozkoukaným videem
     return {"sections": sections,
-            "start": [section["id"] for section in sections].index((filled + ["discover"])[0]),
+            "start": [section["id"] for section in sections].index((filled + ["movies"])[0]),
             "profile": {"name": profile["name"], "avatar": profile["avatar"], "count": profile["count"]},
             # první spuštění bez účtu a katalogu: aplikace nabídne průvodce
             "welcome": bool(empty and not settings.get("username") and not settings.get("onboarded")),
@@ -830,35 +832,9 @@ def _hint(title, text, icon, target=None):
     return [_card(title, target or _target("refresh"), text, icon=icon)]
 
 
-def _discover_rows(newcomer):
-    """Sekce Objevuj: složky Filmy a Seriály (každá otevře svou obrazovku dlaždic) a hledání; pod nimi
-    řady právě populárních titulů, které si aplikace donačte sama (``call``), aby hlavní obrazovka
-    nečekala na síť."""
-    rows = []
-    if newcomer:
-        rows.append({"title": "Začínáme", "items": [
-            _card("Přihlásit se k Přehraj.to", _target("settings"), "E-mail a heslo, pak Synchronizovat",
-                  icon="login")]})
-    rows += _tile_rows("Objevuj", [
-        _card("Filmy", _target("page", "discover_home", {"kind": "movie"}, "Filmy"),
-              "Novinky, žánry, roky a česká tvorba", icon="movies"),
-        _card("Seriály", _target("page", "discover_home", {"kind": "tv"}, "Seriály"),
-              "Novinky, žánry, roky a česká tvorba", icon="series"),
-    ] + ([app_index.everything_tile()] if _tmdb().enabled else []) + [
-        _card("Hledat", _target("search"), "Film, seriál, herec nebo režisér", icon="search"),
-    ])
-    if _tmdb().enabled:
-        # co aplikace na Přehraj.to našla nově; dokud nic takového není, řada se neukazuje
-        rows.append({"title": "Nově na Přehraj.to", "items": [], "poster": True, "call": "discover_fresh_row",
-                     "params": {}, "optional": True})
-        for kind, title in (("movie", "Právě populární filmy"), ("tv", "Právě populární seriály")):
-            rows.append({"title": title, "items": [], "poster": True, "call": "discover_row",
-                         "params": {"kind": kind, "category": "popular"}})
-    return rows
-
-
 def discover_home(params):
-    """Obrazovka složky Filmy / Seriály ze sekce Objevuj: ``{"title", "rows"}`` jako sekce hlavní obrazovky."""
+    """Řady sekce Filmy / Seriály jako samostatná obrazovka: ``{"title", "rows"}``. Hlavní obrazovka je
+    má přímo v postranní nabídce (``home``); tahle akce zůstává pro odkazy ze starších verzí."""
     series = params.get("kind") == "tv"
     with _library() as lib:
         state = _state(lib)
@@ -875,12 +851,29 @@ def _tile_rows(title, tiles):
             for index in range(0, len(tiles), TILES_PER_ROW)]
 
 
-def _movie_rows(lib, state):
-    """Složka Filmy: mřížka dlaždic (objevování a hledání) a nově přidané filmy z účtu, jsou-li nějaké.
-    Stažené filmy jsou v sekci Stažené v postranní nabídce.
-    Dlaždice „Filmy z mého účtu“ tu není (vlastník účet na nahrávání nepoužívá)."""
-    rows = _tile_rows("Objevuj filmy", app_discover.home_tiles("movie") + [
-        _card("Hledat", _target("search"), "Film, herec nebo režisér", icon="search")])
+def _title_rows(kind, newcomer=False):
+    """Začátek sekce Filmy / Seriály: mřížka dlaždic (``app_discover.home_tiles``) a pod ní řady titulů,
+    které si aplikace donačte sama (``call``), aby hlavní obrazovka nečekala na síť – co na Přehraj.to
+    přibylo a co je právě populární. ``newcomer``: bez účtu a katalogu nabídne nejdřív přihlášení."""
+    rows = []
+    if newcomer:
+        rows.append({"title": "Začínáme", "items": [
+            _card("Přihlásit se k Přehraj.to", _target("settings"), "E-mail a heslo, pak Synchronizovat",
+                  icon="login")]})
+    rows += _tile_rows("Seriály" if kind == "tv" else "Filmy", app_discover.home_tiles(kind))
+    if _tmdb().enabled:
+        # dokud nic nově přidaného není, řada se neukazuje
+        rows.append({"title": "Nově přidané", "items": [], "poster": True, "call": "discover_fresh_row",
+                     "params": {"kind": kind}, "optional": True})
+        rows.append({"title": "Právě populární", "items": [], "poster": True, "call": "discover_row",
+                     "params": {"kind": kind, "category": "popular"}})
+    return rows
+
+
+def _movie_rows(lib, state, newcomer=False):
+    """Sekce Filmy: dlaždice a řady titulů (``_title_rows``) a nově přidané filmy z účtu, jsou-li nějaké.
+    Stažené filmy jsou v sekci Stažené, hledání je lupa nahoře na každé obrazovce."""
+    rows = _title_rows("movie", newcomer)
     movies = lib.movies(order="added", limit=HOME_ROW)
     if movies:
         versions = lib.videos_grouped([m["key"] for m in movies if (m.get("video_count") or 1) > 1])
@@ -889,10 +882,8 @@ def _movie_rows(lib, state):
 
 
 def _show_rows(lib, state):
-    """Složka Seriály: mřížka dlaždic (objevování a hledání) a nově přidané seriály z účtu, jsou-li.
-    Stažené díly jsou v sekci Stažené v postranní nabídce."""
-    rows = _tile_rows("Objevuj seriály", app_discover.home_tiles("tv") + [
-        _card("Hledat", _target("search"), "Seriál, herec nebo režisér", icon="search")])
+    """Sekce Seriály: dlaždice a řady titulů (``_title_rows``) a nově přidané seriály z účtu, jsou-li."""
+    rows = _title_rows("tv")
     shows = lib.shows(order="added", limit=HOME_ROW)
     if shows:
         rows.append({"title": "Nově přidané z účtu", "items": [_show_card(meta, state) for meta in shows]})

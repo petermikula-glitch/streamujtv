@@ -128,9 +128,9 @@ z obrysových SVG udělá vektorové obrázky Androidu (`rect` a `circle` převe
 
 ## Sekce hlavní obrazovky
 
-Postranní nabídka má šest sekcí; každá je stránka s vlastními řadami (`home` v `app_api.py` vrací
+Postranní nabídka má sedm sekcí; každá je stránka s vlastními řadami (`home` v `app_api.py` vrací
 `sections` → `rows` → karty, v aplikaci `MainFragment` a `SectionFragment`). Po spuštění se otevře
-první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak Objevuj):
+první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak Filmy):
 
 - **Oblíbené** – řady Filmy a Seriály; v každé jsou tituly z Přehraj.to i oblíbené pořady z iVysílání
   (ty mají v popisku „iVysílání“). Oblíbený film z Objevuj se klepnutím rovnou pustí, oblíbený seriál
@@ -141,17 +141,16 @@ první sekce, ve které něco je (`start`: Oblíbené, jinak Rozkoukané, jinak 
   (`next_up_entries`, `discover_series_play`). Video se sem zařadí
   po minutě přehrávání (`IN_PROGRESS_MIN` v `db.py`); kratší puštění
   je jen v Naposledy přehraných.
-- **Objevuj** – velké dlaždice Filmy, Seriály a Hledat a pod nimi řady právě populárních filmů
-  a seriálů. Ty mají v datech místo karet `call` a aplikace si je donačte sama až po zobrazení sekce,
-  aby hlavní obrazovka nečekala na síť (bez klíče TMDB chybí).
-  Dlaždice Filmy a Seriály otevírají vlastní obrazovku (cíl typu `page`, akce `discover_home`,
-  `PageActivity`): mřížka velkých dlaždic, tři vedle sebe (řady s příznakem `tiles`, další řada mřížky
-  nemá nadpis) – Objevuj filmy (9 dlaždic: Vše a Nově na Přehraj.to, Novinky, Populární, Nejlépe
-  hodnocené, Podle roku, Podle žánru, Československé, Hledat); u seriálů obdobně. V sekci Objevuj je
-  navíc dlaždice Všechny filmy a seriály.
 - **Stažené** (`_download_rows`) – co se právě stahuje, stažené filmy a díly seriálů (v řadě nejvýš
   pár karet a karta Všechny) a řada Úložiště („Kam stahovat“, „Přesunout vše na jiný disk“). Dřív bylo
   stahování na třech místech (Nástroje, složka Filmy, složka Seriály).
+- **Filmy** a **Seriály** (`_title_rows`, `app_discover.home_tiles`) – mřížka pěti velkých dlaždic, tři
+  vedle sebe (řady s příznakem `tiles`, další řada mřížky nemá nadpis): Všechny (seznam dostupných
+  titulů, pořadí volí Seřadit), Nově přidané, Žánry, Roky, České a slovenské (rovnou výpis). Pod nimi
+  řady Nově přidané a Právě populární; ty mají v datech místo karet `call` a aplikace si je donačte
+  sama až po zobrazení sekce, aby hlavní obrazovka nečekala na síť (bez klíče TMDB chybí).
+  Dřív byly obě ve složkách sekce Objevuj s devíti dlaždicemi (Populární, Nejlépe hodnocené a Novinky
+  byly tytéž tituly v jiném pořadí); akce `discover_home` a `PageActivity` zůstaly jen kvůli odkazům.
 - **iVysílání** – živé kanály, rozkoukané pořady, Moje pořady a kategorie; nic jiného.
 - **Nástroje** – návod, nastavení a přihlášení, jazyk a kvalita, profily, záloha a diagnostika.
   Co má cestu jinde nebo běží samo, tu dlaždici nemá: hledání (lupa je nahoře na každé obrazovce),
