@@ -79,8 +79,9 @@ Dál jsou řady s filmovou sérií, podobnými tituly a herci. U seriálu jsou t
 vede na rozkoukaný nebo první nezhlédnutý díl. Díl se klepnutím rovnou pustí; podržení OK na dílu \
 nabídne „Vybrat verzi a kvalitu“ (všechny soubory dílu, i v nižší kvalitě) a „Stáhnout díl na disk“. \
 Na konci každé řady je karta „Stáhnout celou řadu“. Když je díl na Přehraj.to jen v nižší kvalitě, \
-než máte nastavenou, pustí se i tak a přehrávač to oznámí. Soubor, který má úplně jinou délku, než \
-má díl mít (ukázka, celá řada v jednom), se pustí, jen když jiný není.
+než máte nastavenou, pustí se i tak a přehrávač to oznámí; stejně je to u filmů. Soubor, který má \
+úplně jinou délku, než má díl nebo film mít (ukázka, celá řada v jednom, jiný film stejného jména), \
+se pustí, jen když jiný není.
 
 Když se zvolená verze nepodaří přehrát, přehrávač sám zkusí další nejlepší."""),
 
@@ -124,7 +125,8 @@ verze a řadí výpisy.
 Kvalita – Nejvyšší dostupná, 1080p, 720p, nebo Úsporná (nejmenší soubor).
 
 Nejnižší kvalita – co se vůbec nabízí: Bez omezení, HD a vyšší, Jen Full HD a vyšší, Jen 4K. \
-Titul, který je jen v horší kvalitě, se ve výpisech neukáže. Platí pro všechny profily, protože \
+Titul, který je jen v horší kvalitě, ve výpisech zůstane se štítkem „nižší kvalita“ (řadí se až \
+za ostatní) a pustí se nejlepší verze, která je. Platí pro všechny profily, protože \
 seznam dostupných titulů je společný; jazyk a kvalita jsou u každého profilu vlastní.
 
 Jen pro jeden titul: na jeho stránce tlačítko Další → „Jazyk a kvalita u tohoto filmu“ (u seriálu \

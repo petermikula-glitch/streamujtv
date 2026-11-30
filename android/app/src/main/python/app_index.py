@@ -557,7 +557,7 @@ def _fresh_cards(kind=None, limit=None, sort=""):
     rows = _sorted_rows(_fresh(kind), sort)[:limit]
     known = {"%s:%s" % (item_kind, tmdb_id): {"n": entry.get("n") or 0, "iv": entry.get("iv") or None,
                                                "d": entry.get("d") or "", "q": int(entry.get("q") or 0),
-                                               "s": int(entry.get("s") or 0)}
+                                               "s": int(entry.get("s") or 0), "lq": int(entry.get("lq") or 0)}
              for _when, item_kind, tmdb_id, entry in rows}
     discover._mark_known(state, known)
     cards = []
@@ -622,14 +622,16 @@ def discover_index(params):
     prefer = (state.get("prefs") or {}).get("language")
     sort = params.get("sort") if params.get("sort") in dict(INDEX_SORTER) else INDEX_SORTER[0][0]
     rows = _catalogued(kind)
-    rows.sort(key=lambda row: (_tier(row[2], prefer), -int(row[2].get("q") or 0), -int(row[2].get("v") or 0),
+    # (tituly jen v nižší kvalitě, než je nastavená, až za ostatními své skupiny)
+    rows.sort(key=lambda row: (_tier(row[2], prefer), int(bool(row[2].get("lq"))), -int(row[2].get("q") or 0),
+                               -int(row[2].get("v") or 0),
                                row[2].get("t") or "", row[1]))
     rows = _sorted_rows(rows, sort)
     window = rows[offset:offset + INDEX_PAGE]
     discover._mark_known(state, {
         "%s:%s" % (item_kind, tmdb_id): {"n": entry.get("n") or 0, "iv": entry.get("iv") or None,
                                          "d": entry.get("d") or "", "q": int(entry.get("q") or 0),
-                                         "s": int(entry.get("s") or 0)}
+                                         "s": int(entry.get("s") or 0), "lq": int(entry.get("lq") or 0)}
         for item_kind, tmdb_id, entry in window})
     cards = []
     for item_kind, tmdb_id, entry in window:

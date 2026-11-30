@@ -24,7 +24,8 @@ import app_api as api
 FAVORITES = "favorites.json"
 CZECHOSLOVAK = "CZ|SK|XC"        # Česko, Slovensko a někdejší Československo (v TMDB kód XC)
 AVAILABLE_PREFIX = "avail:"      # kolik verzí titulu se na Přehraj.to naposledy našlo a zda je v iVysílání
-AVAILABLE_RULES = 2              # pravidla, podle kterých se počítá „je k mání“ (2 = štítek HD není „pod Full HD“)
+AVAILABLE_RULES = 3              # pravidla, podle kterých se počítá „je k mání“ (2 = štítek HD není „pod Full HD“;
+#                                  3 = k mání je i titul jen v nižší kvalitě, než je nastavená – se štítkem)
 AVAILABLE_TTL = 14 * 24 * 3600   # nalezený titul: soubory mizí zřídka (a stránka titulu údaj opraví sama)
 MISS_TTL = 6 * 3600              # nalezený titul, který se při novém ověření nenašel: zkusit znovu po této době
 MISSES_TO_DROP = 3               # po tolika nepovedených ověřeních za sebou (s odstupem) se titul přestane nabízet
@@ -239,8 +240,8 @@ def favorites_check(params):
                 found.append({"title": current.get("title") or "", "detail": detail, "target": card["target"]})
             _save_favorites(items)
         if "minimum" not in own["own"]:   # seznam dostupných titulů se řídí nastavením aplikace
-            _remember_availability("movie", entry["tmdb_id"], len(good), year=int(entry.get("year") or 0),
-                                   extra=_summary(good))
+            count, summary = _available(good, _lower(own))
+            _remember_availability("movie", entry["tmdb_id"], count, year=int(entry.get("year") or 0), extra=summary)
     episodes = _new_episodes(state, now)
     if not found and not episodes:
         return {"found": []}
@@ -456,9 +457,12 @@ def _title_card(kind, tmdb_id, title, year, poster, orig, state, rating=0, favor
         or (["Nenalezeno"] if known == 0 else None)
     dubbed, best = state.get("summary", {}).get("%s:%s" % (kind, tmdb_id)) or ("", 0)
     if known and badges:
-        # co o verzích na Přehraj.to víme: je tam český (jinak slovenský) dabing, je tam 4K
+        # co o verzích na Přehraj.to víme: je tam český (jinak slovenský) dabing, je tam 4K – nebo je titul
+        # jen v nižší kvalitě, než má uživatel nastavenou (pustí se i tak, s upozorněním)
         badges += [code for code in (("CZ" if "cz" in dubbed else "SK" if "sk" in dubbed else ""),
-                                     "4K" if best >= 2160 else "") if code]
+                                     "4K" if best >= 2160 else "",
+                                     "nižší kvalita" if "%s:%s" % (kind, tmdb_id) in state.get("lower_only", ()) else "")
+                   if code]
     if "%s:%s" % (kind, tmdb_id) in state.get("checking", ()):
         badges = ["Ověřuji…"]   # dostupnost se právě zjišťuje na pozadí
     if favorite and favorite.get("fresh"):
@@ -503,6 +507,8 @@ def _known(lib, kind, ids):
         else:
             valid = AVAILABLE_TTL if television else entry.get("ttl") or MISSING_TTL
         known[key] = {"n": count, "iv": television}
+        if count and entry.get("lq"):
+            known[key]["lq"] = 1          # jen v nižší kvalitě, než je nastavená nejnižší
         if tv_stale:
             known[key]["tv_stale"] = True
         if "d" in entry:   # souhrn verzí (od verze se seznamem dostupných titulů)
@@ -532,25 +538,25 @@ def _rewrite_records(change):
 def minimum_changed(before, after):
     """Uživatel změnil nejnižší nabízenou kvalitu (``before`` → ``after``, v řádcích; 0 = bez omezení).
 
-    Co je „k mání“, se tím počítá jinak – ale co už se zjistilo, se nezahazuje (dřív se seznam smazal
-    celý a ověřovalo se od začátku). Nalezené tituly, jejichž nejlepší známá kvalita novému požadavku
-    stačí, zůstávají, jak jsou – znovu se neověřují (dřív se ověřovaly všechny a stálo to stovky dotazů,
-    které pak chyběly na nové tituly). Při zpřísnění se hned skryjí a ověří znovu ty, jejichž kvalita
-    nestačí nebo není známá. Nenalezené se při zmírnění berou jako neověřené (mohou teď vyhovět),
-    při zpřísnění platí dál."""
+    Na tom, co je „k mání“, se tím nic nemění – titul jen v nižší kvalitě se ukazuje dál, se štítkem
+    (``lq`` v záznamu), a pustí se s upozorněním. Mění se jen ten štítek: u titulů, jejichž nejlepší
+    kvalita je známá, hned; u ostatních rozhodne nové ověření (na pozadí, titul mezitím nikam nemizí).
+    Dřív se při zpřísnění tituly skrývaly a čekalo se na jejich nové ověření."""
     def change(entry):
-        if entry.get("n"):
-            if after <= before or int(entry.get("q") or 0) >= after:
-                return False                             # vyhovuje dál: není co ověřovat
-            entry.update(n=0, x=1, ts=0)                 # skrytý nastavením; nové ověření rozhodne
+        if not entry.get("n") or after == before:
+            return False                                 # „není tam“ na nejnižší kvalitě nezávisí
+        best = int(entry.get("q") or 0)
+        if not best:
+            entry["ts"] = 0                              # kvalita není známá: rozhodne nové ověření
             entry.pop("miss", None)
-        elif after < before:
-            if entry.get("iv"):
-                entry.update(ts=0, x=1)                  # (``x``: až se najde, není „nově na Přehraj.to“)
-            else:
-                entry["r"] = 0                           # „není tam“ platilo pro přísnější požadavek
-        else:
+            return True
+        low = bool(after) and best < after
+        if bool(entry.get("lq")) == low:
             return False
+        if low:
+            entry["lq"] = 1
+        else:
+            entry.pop("lq", None)
         return True
 
     _rewrite_records(change)
@@ -591,6 +597,9 @@ def _mark_known(state, known):
     state.setdefault("summary", {}).update({key: (entry["d"], entry["q"]) for key, entry in known.items()
                                             if "d" in entry and entry["n"]})
     state.setdefault("subtitled", set()).update(key for key, entry in known.items() if entry.get("s") and entry["n"])
+    lower = state.setdefault("lower_only", set())
+    for key, entry in known.items():
+        (lower.add if entry.get("lq") and entry["n"] else lower.discard)(key)
 
 
 def _missing_ttl(year):
@@ -618,6 +627,20 @@ def _summary(versions):
                    720 if provider.quality_token(video.get("quality") or "") == "HD" else 0)
         subtitled = subtitled or any("titulky" in part for part in parts)
     return {"d": ",".join(sorted(dubs)), "q": best, "s": int(subtitled)}
+
+
+def _available(good, lower):
+    """Co zapsat o dostupnosti titulu: ``(počet verzí, souhrn)``. Počítají se verze podle předvoleb; když
+    žádná není, ty v nižší kvalitě, než je nastavená nejnižší (``lq`` v souhrnu) – titul je k mání i tak,
+    výpisy ho ukážou se štítkem „nižší kvalita“ a pustí se s upozorněním."""
+    if good or not lower:
+        return len(good), _summary(good)
+    return len(lower), dict(_summary(lower), lq=1)
+
+
+def _lower(state):
+    """Verze, které ``_find_versions`` vyřadilo jen kvůli nejnižší kvalitě (bez ukázek)."""
+    return [version for version in state.get("lower") or [] if not version["short"]]
 
 
 def _card_fields(item):
@@ -683,6 +706,8 @@ def _remember_availability(kind, tmdb_id, count, television=None, year=0, extra=
             if again:
                 entry["ts"] = int(old.get("ts") or now)
             entry.update({name: old.get(name, default) for name, default in (("d", ""), ("q", 0), ("s", 0))})
+            if old.get("lq"):
+                entry["lq"] = 1
         if not count:
             entry.pop("f", None)
         elif old.get("n"):
@@ -752,26 +777,35 @@ def _item_names(item):
 
 def _count_versions(kind, tmdb_id, names, year, state, client, gentle=False, was_found=False):
     """Kolik verzí titulu je na Přehraj.to (u seriálu: kolik jeho dílů se našlo) a jejich souhrn
-    (``_summary``). Když se pod českým a původním názvem nenajde nic, zkusí se ještě slovenský a další
-    názvy z TMDB. ``gentle``: nikdo na výsledek nečeká, dotazy jdou pomalu (viz ``GENTLE_PACE``)."""
+    (``_summary``; verze jen v nižší kvalitě viz ``_available``). Když se pod českým a původním názvem
+    nenajde nic, zkusí se ještě slovenský a další názvy z TMDB. ``gentle``: nikdo na výsledek nečeká, dotazy jdou pomalu (viz ``GENTLE_PACE``)."""
     def search(which):
-        versions = _find_versions(which, year if kind == "movie" else 0, None, state, pages=1, client=client,
+        own = dict(state)    # (ověřuje se souběžně: co vypadlo kvůli kvalitě, si každé hledání nese samo)
+        versions = _find_versions(which, year if kind == "movie" else 0, None, own, pages=1, client=client,
                                   queries_max=3, strict=True, thorough=False, series=kind == "tv",
                                   gentle=gentle, choice="%s:%s" % (kind, tmdb_id) if tmdb_id else "")
-        return [version for version in versions if not version["short"]]
+        return fitting([version for version in versions if not version["short"]]), fitting(_lower(own))
 
-    found = search(names)
+    def fitting(versions):
+        # Samé soubory bez roku v názvu: hlásily by „k mání“ u každého filmu stejného jména. Porovnají se
+        # proto s délkou filmu podle TMDB (jeden dotaz navíc, jen u takových titulů) a co nesedí, se nepočítá.
+        if kind != "movie" or not versions or any(version["video"].get("year") for version in versions):
+            return versions
+        runtime = _film_minutes(tmdb_id)
+        return [version for version in versions if _film_fits(version["video"], runtime)]
+
+    found, lower = search(names)
     # ``was_found``: titul se dřív našel – třeba právě jen pod slovenským názvem. Nové ověření ho proto
     # hledá stejně důkladně; jinak by plnění na pozadí (bez dalších názvů) napočítalo „nenašlo se“
     # a titul by z výpisů zmizel, i když na Přehraj.to pořád je.
-    if not found and (not gentle or was_found):
+    if not found and not lower and (not gentle or was_found):
         # Další názvy (slovenský…) jen u výpisu, na který člověk čeká. Při plnění seznamu na pozadí
         # by u každého nenalezeného titulu zdvojnásobily počet dotazů – a Přehraj.to jich za hodinu
         # snese jen omezeně; stránka titulu je při otevření zkusí sama.
         extra = _local_names(kind, tmdb_id, names)
         if extra:
-            found = search(extra)
-    return len(found), _summary(found)
+            found, lower = search(extra)
+    return _available(found, lower)
 
 
 def search_paused():
@@ -1401,9 +1435,10 @@ def discover_check(params):
             except api.ApiError:
                 continue  # hledání teď nejde; titul zůstane neověřený
             good = [version for version in versions if not version["short"]]
-            _remember_availability("movie", item["id"], len(good), year=int(date[:4]) if date[:4].isdigit() else 0,
-                                   extra=dict(_card_fields(item), **_summary(good)))
-            found += bool(good)
+            count, summary = _available(good, _lower(state))
+            _remember_availability("movie", item["id"], count, year=int(date[:4]) if date[:4].isdigit() else 0,
+                                   extra=dict(_card_fields(item), **summary))
+            found += bool(count)
         return {"message": "Ověřeno %d filmů, na Přehraj.to je %d z nich." % (len(todo), found)}
 
     return api._exclusive(work)
@@ -1753,8 +1788,10 @@ def _find_versions(names, year, position, state, runtime=0, pages=2, choice="", 
                                        and video["duration"] < runtime * 60 * 0.6)
                          or search_results.is_preview(video["raw_title"], names),
                          # díl seriálu s úplně jinou délkou, než má mít (ukázka, sestřih, celá řada v jednom
-                         # souboru): pustí se, jen když jiný není; co si uživatel vybral sám, platí
-                         "odd": bool(position) and not is_chosen and _odd_length(video, runtime),
+                         # souboru), a film bez roku v názvu, který je výrazně delší než hledaný film (nejspíš
+                         # jiný film téhož jména): pustí se, jen když jiný není; co si uživatel vybral sám, platí
+                         "odd": not is_chosen and (_odd_length(video, runtime) if position
+                                                   else not _film_fits(video, runtime)),
                          "cam": bool(api.CAM_RE.search(video["raw_title"])), "bad": video["id"] in bad,
                          "chosen": bool(chosen) and video["id"] == chosen, "saved": api._saved(state, video["id"])})
     return _arrange(versions, state)
@@ -1774,6 +1811,27 @@ def _odd_length(video, runtime):
     parts = max(1, int(video.get("episode_end") or 0) - int(video.get("episode") or 0) + 1)
     expected = runtime * 60.0
     return duration < expected * ODD_SHORTER or duration > expected * parts * ODD_LONGER
+
+
+FILM_LONGER = 1.6    # film bez roku v názvu delší než tenhle násobek délky podle TMDB nejspíš není ten film
+
+
+def _film_fits(video, runtime):
+    """Může být soubor hledaným filmem? Rozhoduje se jen u souboru bez roku v názvu – ten se jinak
+    přiřadí ke každému filmu stejného jména („Otec“, „Matka“…): délka musí zhruba odpovídat délce filmu
+    podle TMDB (``runtime`` v minutách). Soubor s rokem v názvu a soubor bez údaje o délce se nezkoumá."""
+    duration = video.get("duration") or 0
+    if video.get("year") or not duration or not runtime or runtime < ODD_MINUTES:
+        return True
+    return runtime * 60 * ODD_SHORTER <= duration <= runtime * 60 * FILM_LONGER
+
+
+def _film_minutes(tmdb_id):
+    """Délka filmu podle TMDB v minutách (0, když ji TMDB nezná nebo teď neodpovídá)."""
+    try:
+        return int((_tmdb().details(int(tmdb_id)) or {}).get("runtime") or 0) if tmdb_id else 0
+    except (TmdbError, api.ApiError, ValueError):
+        return 0
 
 
 def _episode_minutes(tmdb_id, season, episode, episodes=None):
@@ -1803,6 +1861,7 @@ def _arrange(versions, state):
 
 
 LOWER_NOTICE = "Tento díl je na Přehraj.to jen v nižší kvalitě, než máte nastavenou – pouštím nejlepší, která je."
+LOWER_FILM_NOTICE = "Tento film je na Přehraj.to jen v nižší kvalitě, než máte nastavenou – pouštím nejlepší, která je."
 
 
 def _episode_versions(names, position, state, choice="", pages=2, runtime=0):
@@ -1814,12 +1873,26 @@ def _episode_versions(names, position, state, choice="", pages=2, runtime=0):
     celá řada v jednom) se vezme, až když žádný jiný není – údaj TMDB se totiž taky může mýlit."""
     found = [version for version in _find_versions(names, 0, position, state, runtime=runtime, pages=pages,
                                                    choice=choice) if not version["short"]]
-    lower = [version for version in state.get("lower") or [] if not version["short"]]
+    return _playable(found, state)
+
+
+def _playable(found, state):
+    """Z nalezených verzí (bez ukázek) ty, které se mají pustit: podle předvoleb; když nejnižší kvalitě
+    nevyhoví žádná, ty v nižší kvalitě (``low``); soubory s jinou délkou (``odd``) až když jiné nejsou."""
+    lower = _lower(state)
     for group in (found, lower):
         fitting = [version for version in group if not version.get("odd")]
         if fitting:
             return fitting
     return found or lower
+
+
+def _movie_versions(names, year, state, choice="", runtime=0, pages=2):
+    """Verze filmu, které se dají pustit (viz ``_playable``). Film, který je na Přehraj.to jen v nižší
+    kvalitě, než je nastavená nejnižší, se pustí i tak – dřív ho aplikace nenabídla vůbec."""
+    found = [version for version in _find_versions(names, year, None, state, runtime=runtime, pages=pages,
+                                                   choice=choice) if not version["short"]]
+    return _playable(found, state)
 
 
 VERIFY_VERSIONS = 3   # u tolika verzí nejvýš se stránka titulu podívá, co Přehraj.to opravdu nabízí
@@ -1885,7 +1958,7 @@ def _version_card(version, state, choice=""):
     quality = _version_quality(version, state)
     title = _version_label(version, state)
     notes = [note for flag, note in (("low", "nižší kvalita, než máte nastavenou"), ("chosen", "naposledy zvolená"),
-                                     ("short", "ukázka nebo část"), ("odd", "jiná délka, než má díl"),
+                                     ("short", "ukázka nebo část"), ("odd", "jiná délka, než má mít"),
                                      ("cam", "kino kopie"),
                                      ("bad", "nešlo přehrát")) if version.get(flag)]
     subtitle = " · ".join(part for part in notes + [video.get("size"), _duration_text(video.get("duration")),
@@ -2083,9 +2156,7 @@ def title_csfd(params):
 
 
 NOT_FOUND = "Na Přehraj.to jsem tento film nenašel. Zkuste hledat ručně pod jiným názvem."
-LOW_QUALITY = "Na Přehraj.to je tento film jen v nižší kvalitě než %s (nalezeno: %d). "
-LOW_QUALITY_OWN = "Nižší kvalitu jen pro něj povolíte tlačítkem Další → Jazyk a kvalita u tohoto filmu → Nejnižší kvalita."
-LOW_QUALITY_APP = "Nižší kvalitu povolíte tlačítkem Jazyk a kvalita → Nejnižší kvalita."
+LOW_QUALITY = "Na Přehraj.to je tento film jen v nižší kvalitě než %s. Tlačítko Přehrát pustí nejlepší verzi, která je."
 OWN_PREFS = "Jazyk a kvalita u tohoto %s"   # položka pod „Další“ na stránce titulu
 
 
@@ -2196,7 +2267,10 @@ def _title_page(params, kind):
     except api.ApiError as error:
         # hledání selhalo: stránka zůstane použitelná – údaje, oblíbené, ruční hledání a nový pokus
         versions, failed = [], str(error)
-    good = [version for version in versions if not version["short"]]
+    usable = [version for version in versions if not version["short"]]
+    # soubor s jinou délkou, než má film mít (bez roku v názvu – nejspíš jiný film), jen když jiný není
+    good = [version for version in usable if not version.get("odd")] or usable
+    lower = [] if good else _playable([], state)     # film jen v nižší kvalitě, než je nastavená nejnižší
     rows = []
     if failed:
         actions.insert(0, {"title": "Zkusit znovu", "subtitle": "", "target": api._target("refresh")})
@@ -2206,8 +2280,9 @@ def _title_page(params, kind):
             # Seznam dostupných titulů se řídí nastavením aplikace: co je vidět jen díky vlastní
             # nejnižší kvalitě tohoto filmu (nebo kvůli ní vidět není), se do něj nezapisuje.
             # (žádná verze a některé uživatel sám vyřadil jako jiný obsah: to není omyl hledání)
-            _remember_availability("movie", params.get("id"), len(good), year=info["year"], extra=_summary(good),
-                                   certain=not good and bool(wrong_versions(choice)))
+            count, summary = _available(good, lower)
+            _remember_availability("movie", params.get("id"), count, year=info["year"], extra=summary,
+                                   certain=not count and bool(wrong_versions(choice)))
         _note_favorite(entry["id"], versions, state["prefs"])
     if failed:
         pass
@@ -2223,14 +2298,23 @@ def _title_page(params, kind):
             actions.insert(1, download)
         rows.append({"title": "Verze na Přehraj.to (%d)" % len(good),
                      "items": [_version_card(version, state, choice) for version in good]})
-    elif state.get("below_minimum"):
-        # film na Přehraj.to je, ale jen v nižší kvalitě, než si uživatel přeje vidět
+    elif lower:
+        # Film je na Přehraj.to jen v nižší kvalitě, než si uživatel přeje vidět: pustí se nejlepší z nich
+        # (dřív se nenabídl vůbec) a stránka řekne proč – a kde nižší kvalitu povolit natrvalo.
+        best = _version_card(lower[0], state, choice)
         wanted = api.MINIMUM_LABEL.get(state["prefs"]["minimum"], "")
-        advice = LOW_QUALITY_OWN if params.get("id") else LOW_QUALITY_APP
-        detail["plot"] = (LOW_QUALITY % (wanted, state["below_minimum"]) + advice + "\n\n" + detail["plot"]).strip()
+        actions.insert(0, {"title": "Přehrát", "subtitle": "nižší kvalita · " + _version_label(lower[0], state, full=True),
+                           "target": best["target"]})
+        detail["file"] = _file_line(lower[0])
+        download = _download_action(lower[0], state, best["target"]["params"])
+        if download:
+            actions.insert(1, download)
+        rows.append({"title": "Verze v nižší kvalitě, než máte nastavenou (%d)" % len(lower),
+                     "items": [_version_card(version, state, choice) for version in lower]})
+        detail["plot"] = (LOW_QUALITY % wanted + "\n\n" + detail["plot"]).strip()
     else:
         detail["plot"] = (NOT_FOUND + "\n\n" + detail["plot"]).strip()
-    rest = [version for version in versions if version["short"]]
+    rest = [version for version in versions if version["short"] or not any(version is kept for kept in good)]
     if rest:
         rows.append({"title": "Ukázky a neúplné soubory", "items": [_version_card(v, state, choice) for v in rest]})
     undo = _wrong_undo(choice)
@@ -2451,8 +2535,8 @@ def discover_movie_play(params):
         stream = api.play(request)
         stream["choice"] = choice
         return stream
-    versions = [version for version in _find_versions(_names(params, "movie"), int(params.get("year") or 0), None, state,
-                                                      choice=choice) if not version["short"]]
+    versions = _movie_versions(_names(params, "movie"), int(params.get("year") or 0), state, choice,
+                               runtime=_film_minutes(tmdb_id))
     if not versions:
         raise api.ApiError("Na Přehraj.to jsem tento film nenašel.\n\nOtevřete jeho stránku a zkuste „Hledat ručně“.")
     versions.sort(key=lambda version: version["bad"])
@@ -2465,6 +2549,8 @@ def discover_movie_play(params):
             request[key] = params[key]
     stream = api.play(request)
     stream["choice"] = choice
+    if best.get("low"):
+        stream["notice"] = LOWER_FILM_NOTICE   # přehrávač to řekne: lepší verze na Přehraj.to není
     return stream
 
 
@@ -2576,13 +2662,13 @@ def _next_version(choice, tried, marked=False):
         found = _episode_versions(_names(title, kind), position, state, choice,
                                   runtime=_episode_minutes(tmdb_id, position[0], position[1]))
     else:
-        found = [version for version in _find_versions(
-            _names(title, kind), int(title["year"] or 0), position, state,
-            runtime=int(info.get("runtime") or 0), choice=choice) if not version["short"]]
+        found = _movie_versions(_names(title, kind), int(title["year"] or 0), state, choice,
+                                runtime=int(info.get("runtime") or 0))
     if marked and kind == "movie" and "minimum" not in (state.get("own") or {}):
         # (film s vlastní nejnižší kvalitou se do seznamu dostupných nezapisuje – viz stránka titulu)
-        _remember_availability("movie", tmdb_id, len(found), year=int(title["year"] or 0),
-                               extra=_summary(found), certain=True)
+        count, summary = _available([version for version in found if not version.get("low")],
+                                    [version for version in found if version.get("low")])
+        _remember_availability("movie", tmdb_id, count, year=int(title["year"] or 0), extra=summary, certain=True)
     versions = [version for version in found if not version["bad"] and version["video"]["id"] not in tried]
     if not versions:
         raise api.ApiError("Jiná verze, která by šla přehrát, na Přehraj.to není.")

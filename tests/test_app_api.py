@@ -1967,12 +1967,16 @@ def test_only_full_hd_and_better_is_offered_when_asked(api, monkeypatch):
     assert app_api._pick_stream(streams, {"quality": "small", "minimum": "720"})["quality"] == "HD"
     assert app_api._pick_stream(streams, {"quality": "small", "minimum": ""})["quality"] == "SD"
 
-    # film, který je jen v nižší kvalitě: stránka titulu to řekne a poradí, kde omezení vypnout
-    low = [_web(91, "Nizky 2001 CZ", 2 * hour, "3 GB", quality="720p"), _web(92, "Nizky 2001 CZ dvdrip", 2 * hour, quality="SD")]
+    # film, který je jen v nižší kvalitě: stránka titulu to řekne a nabídne nejlepší verzi, která je
+    low = [_web(92, "Nizky 2001 CZ dvdrip", 2 * hour, quality="SD"), _web(91, "Nizky 2001 CZ", 2 * hour, "3 GB", quality="720p")]
     _catalogue_search(monkeypatch, {"Nízký 2001": low, "Nízký": low})
     _fake_tmdb(monkeypatch, {})
     page = api("discover_title", kind="movie", id=0, title="Nízký", year=2001)
-    assert "jen v nižší kvalitě než Full HD (nalezeno: 2)" in page["detail"]["plot"]
+    assert "jen v nižší kvalitě než Full HD" in page["detail"]["plot"]
+    assert (page["actions"][0]["title"], page["actions"][0]["target"]["params"]["vid"]) == ("Přehrát", low[1]["id"])
+    assert page["actions"][0]["subtitle"].startswith("nižší kvalita · ")
+    assert page["rows"][0]["title"] == "Verze v nižší kvalitě, než máte nastavenou (2)"
+    assert page["rows"][0]["items"][0]["subtitle"].startswith("nižší kvalita, než máte nastavenou")
     api("settings_set", min_quality="")
     _catalogue_search(monkeypatch, {"Duna 2021": found, "Duna": found})
     assert offered() == ({71, 72, 73, 74, 75, 76, 77, 78}, 0)
@@ -1990,10 +1994,10 @@ def test_minimum_quality_is_on_by_default_and_keeps_what_was_verified(api, monke
     assert api("settings_get")["min_quality"] == "720"
     now = int(__import__("time").time())
     with app_api._library() as lib:
-        lib.set_kv(prefix + "movie:11", json.dumps({"n": 2, "ts": now, "r": 2, "d": "cz", "q": 2160, "s": 0, "t": "Ve 4K"}))
-        lib.set_kv(prefix + "movie:12", json.dumps({"n": 1, "ts": now, "r": 2, "d": "cz", "q": 720, "s": 0, "f": now}))
-        lib.set_kv(prefix + "movie:13", json.dumps({"n": 0, "ts": now, "r": 2, "ttl": 86400}))
-        lib.set_kv(prefix + "movie:14", json.dumps({"n": 0, "ts": now, "r": 2, "iv": "777", "ttl": 86400}))
+        lib.set_kv(prefix + "movie:11", json.dumps({"n": 2, "ts": now, "r": 3, "d": "cz", "q": 2160, "s": 0, "t": "Ve 4K"}))
+        lib.set_kv(prefix + "movie:12", json.dumps({"n": 1, "ts": now, "r": 3, "d": "cz", "q": 720, "s": 0, "f": now}))
+        lib.set_kv(prefix + "movie:13", json.dumps({"n": 0, "ts": now, "r": 3, "ttl": 86400}))
+        lib.set_kv(prefix + "movie:14", json.dumps({"n": 0, "ts": now, "r": 3, "iv": "777", "ttl": 86400}))
         lib.set_kv(app_api.CHOICE_PREFIX + "movie:11", "x")
         app_api.app_index._save({"step": 7, "finished": now})
 
@@ -2004,11 +2008,10 @@ def test_minimum_quality_is_on_by_default_and_keeps_what_was_verified(api, monke
     assert api("settings_set", min_quality="1080")["min_quality"] == "1080"  # přísněji
     assert api("settings_get")["min_quality"] == "1080"
     state = known()
-    # Seznam ověřených titulů se nemaže: co novému požadavku podle známé kvality vyhovuje, zůstává a znovu
-    # se neověřuje (stály by to stovky dotazů); co nestačí, se skryje, dokud nové ověření nerozhodne;
-    # „není tam“ platí dál.
-    assert state["movie:11"]["n"] == 2 and not state["movie:11"].get("stale")
-    assert state["movie:12"]["n"] == 0 and state["movie:12"]["stale"]
+    # Seznam ověřených titulů se nemaže a nic se neskrývá: co novému požadavku podle známé kvality
+    # nestačí, zůstává k mání se štítkem „nižší kvalita“ (a znovu se neověřuje); „není tam“ platí dál.
+    assert state["movie:11"]["n"] == 2 and not state["movie:11"].get("stale") and not state["movie:11"].get("lq")
+    assert state["movie:12"]["n"] == 1 and state["movie:12"]["lq"] == 1 and not state["movie:12"].get("stale")
     assert state["movie:13"]["n"] == 0 and not state["movie:13"].get("stale")
     assert state["movie:14"]["iv"] == "777"
     with app_api._library() as lib:
@@ -2023,7 +2026,8 @@ def test_minimum_quality_is_on_by_default_and_keeps_what_was_verified(api, monke
     assert api("settings_set", min_quality="")["min_quality"] == ""          # vypnutí platí a pamatuje se
     state = known()
     assert state["movie:11"]["n"] == 2 and state["movie:12"]["n"] == 1       # nalezené zůstávají
-    assert "movie:13" not in state                                           # nenalezený může teď vyhovět: neověřený
+    assert not state["movie:12"].get("lq")                                   # (a štítek „nižší kvalita“ zmizel)
+    assert state["movie:13"]["n"] == 0                                       # „není tam“ na kvalitě nezávisí
     assert state["movie:14"]["iv"] == "777"                                  # co je v iVysílání, se neztratí
     with app_api._library() as lib:
         assert lib.get_kv(app_api.CHOICE_PREFIX + "movie:11") is None        # ruční volby verzí se zapomenou
@@ -2413,15 +2417,15 @@ def test_title_minimum_quality_does_not_touch_the_list_of_available_titles(api, 
     low = [_web(91, "Pelisky 1999 CZ", 2 * hour, "3 GB", quality="720p")]
     _catalogue_search(monkeypatch, {"Pelíšky 1999": low, "Pelíšky": low, "Pelisky 1999": low, "Pelisky": low})
     page = api("discover_title", **FILM)
-    assert "jen v nižší kvalitě než Full HD (nalezeno: 1)" in page["detail"]["plot"]
-    assert "Další → Jazyk a kvalita u tohoto filmu → Nejnižší kvalita" in page["detail"]["plot"]
-    assert _record("movie:11")["n"] == 0
+    assert "jen v nižší kvalitě než Full HD" in page["detail"]["plot"]        # pustit jde i tak
+    assert page["actions"][0]["title"] == "Přehrát" and page["actions"][0]["subtitle"].startswith("nižší kvalita")
+    assert (_record("movie:11")["n"], _record("movie:11")["lq"]) == (1, 1)   # k mání, se štítkem „nižší kvalita“
     restarted = []
     monkeypatch.setattr(app_api.app_index, "restart", lambda: restarted.append(1))
     api("title_prefs_set", kind="movie", id=11, minimum="")                  # u tohoto filmu bez omezení
     allowed = api("discover_title", **FILM)
     assert _titles(allowed["rows"][0]["items"]) == ["CZ dabing · 720p"] and allowed["actions"][0]["title"] == "Přehrát"
-    assert _record("movie:11")["n"] == 0 and restarted == []                 # seznam dostupných se nemění
+    assert (_record("movie:11")["n"], _record("movie:11")["lq"]) == (1, 1) and restarted == []   # seznam se nemění
     assert app_api._prefs()["minimum"] == "1080"
     lowest = api("title_prefs_choices", kind="movie", id=11)["filters"][2]
     assert lowest["value"] == "Bez omezení" and lowest["options"][0]["title"] == "Podle nastavení aplikace (Jen Full HD a vyšší)"
@@ -2998,8 +3002,8 @@ def test_minimum_quality_follows_the_real_resolution(api, monkeypatch):
     api("play", vid=found[1]["id"], web_result=found[1])
     api("video_size", track=found[1]["id"], width=1280, height=534)
     low = api("discover_title", **FILM)
-    assert low["rows"] == [] or "Verze" not in low["rows"][0]["title"]
-    assert "jen v nižší kvalitě než Full HD (nalezeno: 4)" in low["detail"]["plot"]
+    assert low["rows"][0]["title"] == "Verze v nižší kvalitě, než máte nastavenou (4)"   # pustit jdou i tak
+    assert "jen v nižší kvalitě než Full HD" in low["detail"]["plot"]
 
     assert app_api._picture_lines(3840, 1600) == 2160 and app_api._picture_lines(1920, 800) == 1080
     assert app_api._picture_lines(1280, 536) == 720 and app_api._picture_lines(720, 404) == 404
@@ -3302,7 +3306,7 @@ def test_diagnostics_keeps_a_journal_of_the_list(api):
 
     with app_api._library() as lib:
         for number in range(60):
-            lib.set_kv(prefix + "movie:%d" % number, json.dumps({"n": 1, "ts": 1, "r": 2, "d": "", "q": 1080, "s": 0}))
+            lib.set_kv(prefix + "movie:%d" % number, json.dumps({"n": 1, "ts": 1, "r": 3, "d": "", "q": 1080, "s": 0}))
     assert line().startswith("veden od ") and line().endswith("; beze změn")
     api("settings_set", min_quality="2160")                                  # změna nastavení se zapíše, seznam zůstává
     assert "změna nejnižší kvality: bez omezení → 4K" in line() and len(index._entries()) == 60
@@ -3318,9 +3322,9 @@ def test_update_verifies_the_whole_list_once_again(api, monkeypatch):
     discover, index, prefix = app_api.app_discover, app_api.app_index, app_api.app_discover.AVAILABLE_PREFIX
     now = int(__import__("time").time())
     with app_api._library() as lib:
-        lib.set_kv(prefix + "movie:11", json.dumps({"n": 2, "ts": now, "r": 2, "d": "cz", "q": 1080, "s": 0, "miss": 1}))
-        lib.set_kv(prefix + "movie:12", json.dumps({"n": 0, "ts": now, "r": 2, "ttl": 864000}))
-        lib.set_kv(prefix + "movie:13", json.dumps({"n": 0, "ts": now, "r": 2, "iv": "777", "ttl": 864000}))
+        lib.set_kv(prefix + "movie:11", json.dumps({"n": 2, "ts": now, "r": 3, "d": "cz", "q": 1080, "s": 0, "miss": 1}))
+        lib.set_kv(prefix + "movie:12", json.dumps({"n": 0, "ts": now, "r": 3, "ttl": 864000}))
+        lib.set_kv(prefix + "movie:13", json.dumps({"n": 0, "ts": now, "r": 3, "iv": "777", "ttl": 864000}))
     index._save({"step": 9, "finished": now, "day": index._today(), "count": 5})   # stav ze starší verze: bez „gen“
     assert index._renew() is True
 
@@ -3512,15 +3516,15 @@ def test_titles_waiting_only_for_a_setting_change_are_settled_once(api, monkeypa
     prefix = app_api.app_discover.AVAILABLE_PREFIX
     api("settings_set", min_quality="720")
     with app_api._library() as lib:
-        lib.set_kv(prefix + "movie:21", json.dumps({"n": 2, "ts": 0, "r": 2, "q": 1080}))   # čeká zbytečně
-        lib.set_kv(prefix + "movie:22", json.dumps({"n": 1, "ts": 0, "r": 2, "q": 480}))    # nestačí: ověří se
-        lib.set_kv(prefix + "movie:23", json.dumps({"n": 0, "ts": 0, "r": 2, "x": 1, "q": 1080}))   # skrytý
+        lib.set_kv(prefix + "movie:21", json.dumps({"n": 2, "ts": 0, "r": 3, "q": 1080}))   # čeká zbytečně
+        lib.set_kv(prefix + "movie:22", json.dumps({"n": 1, "ts": 0, "r": 3, "q": 480}))    # nestačí: ověří se
+        lib.set_kv(prefix + "movie:23", json.dumps({"n": 0, "ts": 0, "r": 3, "x": 1, "q": 1080}))   # skrytý
     assert app_api.app_index._settle_waiting() == 1
     with app_api._library() as lib:
         assert json.loads(lib.get_kv(prefix + "movie:21"))["ts"] > 0
         assert json.loads(lib.get_kv(prefix + "movie:22"))["ts"] == 0
         assert json.loads(lib.get_kv(prefix + "movie:23"))["ts"] == 0
-        lib.set_kv(prefix + "movie:24", json.dumps({"n": 2, "ts": 0, "r": 2, "q": 1080}))
+        lib.set_kv(prefix + "movie:24", json.dumps({"n": 2, "ts": 0, "r": 3, "q": 1080}))
     assert app_api.app_index._settle_waiting() == 0                          # jen jednou
     assert "už nečeká na nové ověření" in app_api.app_index.journal_text()
 
@@ -4948,7 +4952,7 @@ def test_episode_file_of_a_very_different_length_is_taken_only_when_nothing_else
     assert first["track"] == right["id"]                                     # ne 4K soubor s celou řadou
     cards = api("discover_episode", season=1, episode=1, **show)["items"]    # ve výběru verze jsou vidět, označené
     assert cards[0]["target"]["params"]["vid"] == right["id"]
-    assert [card["subtitle"].startswith("jiná délka, než má díl") for card in cards] == [False, True, True]
+    assert [card["subtitle"].startswith("jiná délka, než má mít") for card in cards] == [False, True, True]
     assert api("discover_episode_play", season=1, episode=2, **show)["track"] == double["id"]   # dvojdíl je v pořádku
     assert api("discover_episode_play", season=1, episode=4, **show)["track"] == only_clip["id"]   # jiný není
     picked = api("play", vid=whole["id"], web_result=whole, choice="tv:77:1:1")                  # ručně vybraná platí
@@ -5017,3 +5021,55 @@ def test_for_you_row_recommends_available_titles_the_user_does_not_know_yet(api,
     assert _titles(row["items"]) == ["Horem pádem", "Pupendo", "Vratné lahve"]   # dvakrát doporučený první
     assert row["items"][0]["target"]["type"] == "title" and "hide" not in row
     assert api("discover_for_you", kind="tv") == {"items": [], "hide": True}     # seriály nesledoval
+
+
+def test_title_only_in_lower_quality_is_listed_with_a_label_and_plays_with_a_notice(api, monkeypatch):
+    # Film, který je na Přehraj.to jen v nižší kvalitě, než je nastavená nejnižší (HD): výpisy ho ukážou
+    # se štítkem „nižší kvalita“ (až za ostatními) a pustí se nejlepší verze s upozorněním.
+    discover, index = app_api.app_discover, app_api.app_index
+    api("settings_set", tmdb_key="k" * 32, min_quality="720", prefer_quality="best")
+    monkeypatch.setattr(discover, "_ivys_match", lambda kind, names, year: "")
+    films = [{"id": 11, "title": "Pelíšky", "release_date": "1999-04-08"},
+             {"id": 12, "title": "Kolja", "release_date": "1996-05-15"}]
+    _fake_tmdb(monkeypatch, {"/movie/popular": {"results": films, "total_pages": 1}, "/movie/11": FILM_DETAIL})
+    low, lower = _web(41, "Pelisky 1999 CZ 480p", 7000, "700 MB"), _web(42, "Pelisky 1999 CZ 360p", 7000, "400 MB")
+    _catalogue_search(monkeypatch, {"Pelíšky 1999": [lower, low], "Kolja 1996": [_web(43, "Kolja 1996 CZ 1080p", 6000)]})
+    monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/v.mp4", {}))
+    listing = api("discover", kind="movie", category="popular")
+    cards = {card["title"]: card for card in listing["items"]}
+    assert cards["Pelíšky"]["badges"] == ["Přehraj.to", "CZ", "nižší kvalita"]
+    assert cards["Kolja"]["badges"] == ["Přehraj.to", "CZ"]
+    assert (_record("movie:11")["n"], _record("movie:11")["lq"]) == (2, 1) and "lq" not in _record("movie:12")
+    assert _titles(api("discover_index", kind="movie")["items"]) == ["Seřadit", "Kolja", "Pelíšky"]   # až za ostatními
+    stream = api("discover_movie_play", **FILM)
+    assert stream["track"] == low["id"] and "nižší kvalitě" in stream["notice"]
+    other = api("play_wrong", track=stream["track"], choice=stream["choice"])   # i jiná verze se vezme z nich
+    assert other["track"] == lower["id"] and _record("movie:11")["n"] == 1
+    api("settings_set", min_quality="")                                      # bez omezení: štítek zmizí až ověřením
+    assert api("discover_movie_play", **FILM).get("notice") is None
+
+
+def test_file_without_a_year_must_fit_the_length_of_the_film(api, monkeypatch):
+    # Soubor bez roku v názvu se jinak přiřadí ke každému filmu stejného jména. Když jeho délka filmu
+    # neodpovídá, při ověřování dostupnosti se nepočítá a na stránce titulu jde až za ostatní.
+    discover = app_api.app_discover
+    api("settings_set", tmdb_key="k" * 32, min_quality="")
+    monkeypatch.setattr(discover, "_ivys_match", lambda kind, names, year: "")
+    _fake_tmdb(monkeypatch, {"/movie/11": FILM_DETAIL})                      # Pelíšky: 116 minut
+    other = _web(51, "Pelisky CZ", 4 * 3600, "3 GB")                         # čtyřhodinový soubor bez roku
+    _catalogue_search(monkeypatch, {"Pelíšky 1999": [other], "Pelíšky": [other]})
+    with app_api._library() as lib:
+        state = app_api._state(lib)
+    client = discover._search_client()
+    assert discover._count_versions("movie", 11, ["Pelíšky"], 1999, state, client)[0] == 0
+    right, dated = _web(52, "Pelisky CZ 720p", 7000, "2 GB"), _web(53, "Pelisky 1999 CZ", 4 * 3600, "5 GB")
+    _catalogue_search(monkeypatch, {"Pelíšky 1999": [other, right], "Pelíšky": [other, right]})
+    assert discover._count_versions("movie", 11, ["Pelíšky"], 1999, state, client)[0] == 1   # délkou odpovídá
+    _catalogue_search(monkeypatch, {"Pelíšky 1999": [dated], "Pelíšky": [dated]})
+    assert discover._count_versions("movie", 11, ["Pelíšky"], 1999, state, client)[0] == 1   # s rokem se věří názvu
+    _catalogue_search(monkeypatch, {"Pelíšky 1999": [other, right], "Pelíšky": [other, right]})
+    page = api("discover_title", **FILM)
+    assert [card["target"]["params"]["vid"] for card in page["rows"][0]["items"]] == [right["id"]]
+    rest = next(row for row in page["rows"] if row["title"] == "Ukázky a neúplné soubory")
+    assert rest["items"][0]["subtitle"].startswith("jiná délka, než má mít")
+    assert page["actions"][0]["target"]["params"]["vid"] == right["id"]
