@@ -30,12 +30,21 @@ SAVED_PREFIX = "ossubs:"         # stažené titulky k videu (seznam cest)
 SAVED_KEEP = 3                   # tolik stažených titulků k jednomu videu se pamatuje
 FOLDER = "titulky"
 USER_AGENT = "Promitarna v1"     # OpenSubtitles chce poctivý název aplikace a verzi
+# Server OpenSubtitles občas odpoví chybou 500–504 (přetížení, výpadek jedné jeho části – nejčastěji
+# přihlašování). Dotaz se proto po chvilce zkusí znovu; pauzy před dalšími pokusy v sekundách.
+RETRY_WAITS = (1.0, 2.5)
 
 _SESSION = {"token": "", "at": 0, "base": API, "user": ""}
 
 
 class SubtitlesError(api.ApiError):
-    pass
+    """``code`` je stav HTTP (0 = bez odpovědi); ``temporary`` = potíže na straně serveru, které
+    mohou za chvíli přejít (a nejsou chybou klíče, hesla ani dotazu)."""
+
+    def __init__(self, text, code=0, temporary=False):
+        super(SubtitlesError, self).__init__(text)
+        self.code = code
+        self.temporary = temporary
 
 
 def configured(settings=None):
@@ -77,26 +86,94 @@ def _request(method, path, key, params=None, body=None, token="", base=None):
             detail = {}
         message = str(detail.get("message") or detail.get("errors") or error.reason or "")
         if error.code == 401:
-            raise SubtitlesError("OpenSubtitles nepřijal jméno nebo heslo – zkontrolujte je v Nastavení.")
+            raise SubtitlesError("OpenSubtitles nepřijal jméno nebo heslo – zkontrolujte je v Nastavení.",
+                                 code=error.code)
         if error.code == 403:
-            raise SubtitlesError("OpenSubtitles odmítl klíč k rozhraní – zkontrolujte ho v Nastavení.")
+            raise SubtitlesError("OpenSubtitles odmítl klíč k rozhraní – zkontrolujte ho v Nastavení.",
+                                 code=error.code)
         if error.code in (406, 407):
             raise SubtitlesError("Dnešní limit stažení titulků z OpenSubtitles je vyčerpaný%s." % (
-                " (obnoví se %s)" % detail["reset_time"] if detail.get("reset_time") else ""))
+                " (obnoví se %s)" % detail["reset_time"] if detail.get("reset_time") else ""), code=error.code)
         if error.code == 429:
-            raise SubtitlesError("OpenSubtitles teď odmítá příliš mnoho dotazů, zkuste to za chvíli.")
-        raise SubtitlesError("OpenSubtitles odpověděl chybou %d%s." % (error.code, ": " + message if message else ""))
+            raise SubtitlesError("OpenSubtitles teď odmítá příliš mnoho dotazů, zkuste to za chvíli.",
+                                 code=error.code)
+        if error.code >= 500:
+            raise SubtitlesError(
+                "Server OpenSubtitles má právě potíže (chyba %d%s). Není to nastavením aplikace – zkuste to "
+                "za chvíli znovu." % (error.code, ": " + message[:80] if message else ""),
+                code=error.code, temporary=True)
+        raise SubtitlesError("OpenSubtitles odpověděl chybou %d%s." % (error.code, ": " + message if message else ""),
+                             code=error.code)
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise SubtitlesError("OpenSubtitles se nepodařilo zastihnout (%s)." % getattr(error, "reason", error))
 
 
-def _token(key, user, password):
+def _send(method, path, key, params=None, body=None, token="", base=None, tries=None):
+    """Dotaz s trpělivostí: když server hlásí dočasnou chybu (500–504), zkusí se po chvilce znovu."""
+    waits = (0,) + tuple(RETRY_WAITS)
+    last = None
+    for wait in waits[:tries or len(waits)]:
+        if wait:
+            time.sleep(wait)
+        try:
+            return _request(method, path, key, params=params, body=body, token=token, base=base)
+        except SubtitlesError as error:
+            if not error.temporary:
+                raise
+            last = error
+    raise last
+
+
+def _forget_login():
+    _SESSION.update(token="", at=0, base=API, user="")
+
+
+def _ask(method, path, key, user, password, params=None, body=None):
+    """Dotaz s přihlášením (když je vyplněné jméno a heslo), který přečká potíže serveru.
+
+    Přihlášení jen zvyšuje denní počet stažení – hledat jde i bez něj. Když tedy přihlašování hlásí
+    dočasnou chybu, pokračuje se bez něj. Když dočasnou chybou skončí dotaz s přihlášením, může za to
+    neplatný token (rozhraní ho hlásí chybou 500) nebo server pro přihlášené (``base_url``): zkusí se
+    nové přihlášení na výchozím serveru a nakonec dotaz bez přihlášení. Špatný klíč, heslo nebo
+    vyčerpaný limit se hlásí hned – ty opakováním nepřejdou."""
+    token, first = "", None
+    try:
+        token = _token(key, user, password)
+    except SubtitlesError as error:
+        if not error.temporary:
+            raise
+        first = error
+    try:
+        return _send(method, path, key, params=params, body=body, token=token)
+    except SubtitlesError as error:
+        if first and error.code in (401, 406, 407):
+            raise first     # bez přihlášení to nejde, a přihlásit se nepovedlo kvůli potížím serveru
+        if not error.temporary:
+            raise
+        first = first or error
+    if token:
+        _forget_login()
+        try:
+            return _send(method, path, key, params=params, body=body, token=_token(key, user, password, tries=1),
+                         tries=1)
+        except SubtitlesError as error:
+            if not error.temporary:
+                raise
+        _forget_login()
+        try:
+            return _send(method, path, key, params=params, body=body, tries=1)
+        except SubtitlesError:
+            pass            # bez přihlášení to nejde taky: platí první chyba
+    raise first
+
+
+def _token(key, user, password, tries=None):
     """Přihlášení (jen když je vyplněné jméno a heslo); token se den pamatuje."""
     if not (user and password):
         return ""
     if _SESSION["token"] and _SESSION["user"] == user and time.time() - _SESSION["at"] < TOKEN_TTL:
         return _SESSION["token"]
-    answer = _request("POST", "login", key, body={"username": user, "password": password}, base=API)
+    answer = _send("POST", "login", key, body={"username": user, "password": password}, base=API, tries=tries)
     token = str(answer.get("token") or "")
     if not token:
         raise SubtitlesError("Přihlášení k OpenSubtitles se nepovedlo.")
@@ -167,8 +244,7 @@ def subtitles_search(params):
         cache = "ossearch:" + json.dumps(criteria, sort_keys=True)
         found = lib.cache_get(cache)
     if found is None:
-        token = _token(key, user, password)
-        answer = _request("GET", "subtitles", key, params=criteria, token=token)
+        answer = _ask("GET", "subtitles", key, user, password, params=criteria)
         found = []
         for item in answer.get("data") or []:
             attributes = item.get("attributes") or {}
@@ -224,8 +300,7 @@ def subtitles_download(params):
         raise SubtitlesError("Chybí video.")
     lang = str(params.get("lang") or "cs")[:3]
     key, user, password = _credentials()
-    token = _token(key, user, password)
-    answer = _request("POST", "download", key, body={"file_id": file_id, "sub_format": "srt"}, token=token)
+    answer = _ask("POST", "download", key, user, password, body={"file_id": file_id, "sub_format": "srt"})
     link = str(answer.get("link") or "")
     if not link.startswith(("https://", "http://")):
         raise SubtitlesError(str(answer.get("message") or "OpenSubtitles nevrátil odkaz na titulky."))

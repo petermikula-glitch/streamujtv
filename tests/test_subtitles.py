@@ -24,6 +24,21 @@ EPISODE = "12:archa:%016x" % 12
 class OpenSubtitles(http.server.BaseHTTPRequestHandler):
     seen = []
     remaining = 19
+    broken = {}        # potíže serveru: cesta → kolikrát ještě odpoví chybou (stav v ``status``)
+    status = 503
+    stale = False      # přihlášení je neplatné: dotaz s tokenem končí chybou 500
+
+    def _trouble(self, path):
+        """Server má potíže: odpoví chybou a vrátí True."""
+        left = self.broken.get(path, 0)
+        if left:
+            OpenSubtitles.broken[path] = left - 1
+            self._json(self.status, {"message": "Service Unavailable"})
+            return True
+        if self.stale and path != "/api/v1/login" and self.headers.get("Authorization"):
+            self._json(500, {"message": "invalid token"})
+            return True
+        return False
 
     def log_message(self, *args):
         pass
@@ -41,6 +56,8 @@ class OpenSubtitles(http.server.BaseHTTPRequestHandler):
         self.seen.append(("GET", url.path, url.query, dict(self.headers)))
         if url.path.startswith("/api/") and self.headers.get("Api-Key") != "klic":   # soubor ke stažení klíč nechce
             return self._json(403, {"message": "You cannot consume this service"})
+        if self._trouble(url.path):
+            return
         if url.path == "/api/v1/subtitles":
             query = dict(urllib.parse.parse_qsl(url.query))
             data = []
@@ -67,6 +84,8 @@ class OpenSubtitles(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(length) or b"{}")
         self.seen.append(("POST", self.path, body, dict(self.headers)))
+        if self._trouble(self.path):
+            return
         if self.path == "/api/v1/login":
             if body != {"username": "petr", "password": "tajne"}:
                 return self._json(401, {"message": "Error, invalid username/password"})
@@ -87,6 +106,8 @@ class OpenSubtitles(http.server.BaseHTTPRequestHandler):
 def server(monkeypatch):
     OpenSubtitles.seen = []
     OpenSubtitles.remaining = 19
+    OpenSubtitles.broken, OpenSubtitles.status, OpenSubtitles.stale = {}, 503, False
+    monkeypatch.setattr(app_subtitles, "RETRY_WAITS", (0, 0))   # další pokusy po chybě serveru bez čekání
     httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OpenSubtitles)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:%d/api/v1" % httpd.server_address[1]
@@ -183,3 +204,50 @@ def test_wrong_key_and_password_are_explained_in_czech(api, server):
 def test_backup_leaves_out_the_opensubtitles_password():
     import app_backup
     assert "os_password" in app_backup.SECRET and "password" in app_backup.SECRET
+
+
+def _calls(server, path):
+    return [item for item in server.seen if item[1] == path]
+
+
+def test_search_survives_trouble_on_the_opensubtitles_server(api, server):
+    # Server OpenSubtitles občas odpoví chybou 500 nebo 503 – nejčastěji jeho přihlašování. Hledat jde
+    # i bez přihlášení, takže kvůli tomu hledání nesmí skončit chybou.
+    _fill(2)
+    with app_api._library() as lib:
+        lib.set_kv(app_api.ART_PREFIX + REF, "movie:11")
+        lib.set_kv(app_api.ART_PREFIX + EPISODE, "tv:77:1:2")
+    api("settings_set", os_key="klic", os_user="petr", os_password="tajne")
+    server.broken = {"/api/v1/login": 99}                                   # přihlašování je mimo provoz
+    found = api("subtitles_search", track=REF)
+    assert [item["file_id"] for item in found["items"]] == [1, 3, 2]
+    assert len(_calls(server, "/api/v1/login")) == 3                        # zkusilo se třikrát, pak bez něj
+    assert "Authorization" not in _calls(server, "/api/v1/subtitles")[-1][3]
+    error = api("subtitles_download", track=REF, file_id=1, lang="cs")["error"]
+    assert "má právě potíže (chyba 503" in error and "limit" not in error    # stáhnout bez přihlášení nejde
+
+    server.broken, server.seen[:] = {"/api/v1/subtitles": 2}, []            # hledání se vzpamatuje napotřetí
+    server.status = 500
+    found = api("subtitles_search", track=EPISODE)
+    assert [item["file_id"] for item in found["items"]] == [1, 3, 2] and len(_calls(server, "/api/v1/subtitles")) == 3
+
+
+def test_invalid_login_token_is_replaced_and_a_dead_server_is_explained(api, server):
+    _fill(2)
+    with app_api._library() as lib:
+        lib.set_kv(app_api.ART_PREFIX + REF, "movie:11")
+        lib.set_kv(app_api.ART_PREFIX + EPISODE, "tv:77:1:2")
+    api("settings_set", os_key="klic", os_user="petr", os_password="tajne")
+    app_subtitles._SESSION.update(token="STARY", at=10 ** 12, user="petr")   # zapamatované, ale už neplatné
+    OpenSubtitles.stale = True               # (falešný server pak odmítne i nový token: zbývá hledat bez něj)
+    found = api("subtitles_search", track=REF)
+    assert [item["file_id"] for item in found["items"]] == [1, 3, 2]
+    tokens = [item[3].get("Authorization") for item in _calls(server, "/api/v1/subtitles")]
+    assert tokens[0] == "Bearer STARY" and "Bearer TOKEN" in tokens and tokens[-1] is None
+    assert len(_calls(server, "/api/v1/login")) == 1                        # přihlásilo se znovu
+
+    OpenSubtitles.stale, server.broken = False, {"/api/v1/subtitles": 99, "/api/v1/login": 99}
+    error = api("subtitles_search", track=EPISODE)["error"]                 # server je celý mimo provoz
+    assert "Server OpenSubtitles má právě potíže (chyba 503" in error and "zkuste to za chvíli" in error
+    server.broken = {}
+    assert api("subtitles_search", track=EPISODE)["items"]                  # chyba se nepamatuje
