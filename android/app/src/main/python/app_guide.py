@@ -168,7 +168,9 @@ U seriálu jde stáhnout jednotlivý díl (podržení OK na dílu → „Stáhno
 najednou (karta „Stáhnout celou řadu“ na konci řady).
 
 Sekce Stažené v postranní nabídce ukazuje, co se právě stahuje, a stažené filmy a díly seriálů. \
-Pod nimi jsou karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“.
+Pod nimi jsou karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“. Dlaždice „Seřadit“ \
+na začátku řady řadí filmy podle toho, kdy jste je stáhli, podle názvu, roku nebo hodnocení, a díly \
+podle seriálu a dílu; volba se pamatuje.
 
 Stažený soubor má při přehrání přednost: hraje z disku, hned a bez internetu.
 

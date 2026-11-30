@@ -894,11 +894,14 @@ def _download_rows(lib, state):
     if waiting:
         rows.append({"title": "Stahuje se", "items": waiting})
     for episodes, name, title in ((False, "Filmy", "Stažené filmy"), (True, "Seriály", "Stažené díly")):
-        cards = _download_cards(lib, state, episodes=episodes, done=True)
-        if len(cards) > HOME_ROW:
-            cards = cards[:HOME_ROW] + [_card("Všechny", _target(
-                "list", "downloads", {"kind": "episode" if episodes else "movie"}, title),
-                "%d položek" % len(cards), icon="download")]
+        kind = "episode" if episodes else "movie"
+        cards = _download_cards(lib, state, episodes=episodes, done=True, sort=_download_sort(kind))
+        count = len(cards)
+        if count > HOME_ROW:
+            cards = cards[:HOME_ROW] + [_card("Všechny", _target("list", "downloads", {"kind": kind}, title),
+                                              "%d položek" % count, icon="download")]
+        if count > 1:
+            cards.insert(0, _download_sort_card(kind))     # je co řadit
         if cards:
             rows.append({"title": name, "items": cards})
     if not rows:
@@ -2637,9 +2640,100 @@ def _download_poster(lib, vid, video):
     return ""
 
 
-def _download_cards(lib, state, limit=None, episodes=None, done=None):
+# Řazení stažených videí: filmy a díly seriálů zvlášť. Volba se pamatuje a platí pro sekci Stažené
+# i pro výpis „Všechny“.
+DOWNLOAD_SORTER = {
+    "movie": (("added", "Naposledy stažené"), ("name", "Podle názvu"), ("new", "Podle roku (nejnovější)"),
+              ("rating", "Podle hodnocení")),
+    "episode": (("added", "Naposledy stažené"), ("name", "Podle seriálu a dílu")),
+}
+DOWNLOAD_KINDS = (("movie", "Filmy"), ("episode", "Díly seriálů"))
+
+
+def _download_sort(kind, settings=None):
+    saved = (_settings() if settings is None else settings).get("downloads_sort")
+    value = saved.get(kind) if isinstance(saved, dict) else ""
+    return value if value in dict(DOWNLOAD_SORTER[kind]) else DOWNLOAD_SORTER[kind][0][0]
+
+
+def _download_sort_card(kind):
+    """Dlaždice Seřadit na začátku řady nebo výpisu stažených: jak je právě seřazeno."""
+    return _card("Seřadit", _target("choices", "downloads_sorts", {"kind": kind}),
+                 dict(DOWNLOAD_SORTER[kind])[_download_sort(kind)], icon="settings:search")
+
+
+def downloads_sorts(params):
+    """Nabídka řazení stažených (stejný tvar jako ``prefs_choices``); první je skupina, ze které se přišlo."""
+    first = "episode" if params.get("kind") == "episode" else "movie"
+    groups = []
+    for kind, title in sorted(DOWNLOAD_KINDS, key=lambda item: item[0] != first):
+        current = _download_sort(kind)
+        groups.append({"title": title, "value": dict(DOWNLOAD_SORTER[kind])[current],
+                       "options": [{"title": name, "current": value == current, "params": {"kind": kind, "sort": value}}
+                                   for value, name in DOWNLOAD_SORTER[kind]]})
+    return {"title": "Seřadit stažené", "filters": groups, "reset": None, "apply": "downloads_sort_set"}
+
+
+def downloads_sort_set(params):
+    kind = "episode" if params.get("kind") == "episode" else "movie"
+    sort = str(params.get("sort") or "")
+    if sort not in dict(DOWNLOAD_SORTER[kind]):
+        raise ApiError("Takové řazení neznám.")
+
+    def change(settings):
+        saved = settings.get("downloads_sort")
+        settings["downloads_sort"] = dict(saved if isinstance(saved, dict) else {}, **{kind: sort})
+    _change_settings(change)
+    return {"kind": kind, "sort": sort}
+
+
+def _download_facts(lib, entry, video):
+    """Podle čeho se stažené video řadí: ``(název, rok, hodnocení v %, řada, díl)``. Vychází z titulu
+    z Objevuj, ze kterého se stahovalo (seznam dostupných titulů zná rok i hodnocení), jinak z metadat
+    katalogu a nakonec ze jména souboru."""
+    video = video or {}
+    name, year, rating = "", 0, 0
+    title = _title_of(lib.get_kv(ART_PREFIX + (entry.get("vid") or "")))
+    if title:
+        info = app_discover._title_info(lib, *title.split(":")) or {}
+        try:
+            known = json.loads(lib.get_kv(app_discover.AVAILABLE_PREFIX + title) or "{}")
+        except ValueError:
+            known = {}
+        known = known if isinstance(known, dict) else {}
+        name = info.get("title") or known.get("t") or ""
+        year, rating = info.get("year") or known.get("y") or 0, known.get("v") or 0
+    meta = (lib.get_meta(video["meta_key"]) or {}) if video.get("meta_key") else {}
+    name = name or _display_title(meta) or video.get("title") or entry.get("title") or ""
+    try:
+        year, rating = int(year or _year(meta) or video.get("year") or 0), int(rating or meta.get("rating") or 0)
+    except (TypeError, ValueError):
+        year, rating = 0, 0
+    return (search_results.normalize(name), year, rating, int(video.get("season") or 0),
+            int(video.get("episode") or 0))
+
+
+def _download_order(lib, items, videos, sort):
+    """Seřadí stažená videa podle ``sort``; co se teprve stahuje, zůstává napřed (od nejnovějšího)."""
+    if sort not in ("name", "new", "rating"):
+        return items
+    facts = {entry.get("vid"): _download_facts(lib, entry, videos.get(entry.get("vid"))) for entry in items}
+
+    def key(entry):
+        name, year, rating, season, episode = facts[entry.get("vid")]
+        waiting = 0 if entry.get("state") != "done" or entry.get("move_to") else 1
+        if sort == "new":       # bez roku až na konec
+            return (waiting, -year, name, season, episode)
+        if sort == "rating":    # bez hodnocení až na konec
+            return (waiting, -rating, name, season, episode)
+        return (waiting, name, season, episode, -year)
+    return sorted(items, key=key)
+
+
+def _download_cards(lib, state, limit=None, episodes=None, done=None, sort=""):
     """Karty stažených videí s plakáty; ``episodes`` True/False vybere jen díly seriálů / jen filmy,
-    ``done`` True/False jen hotové / jen ty, které se teprve stahují (fronta, chyba, přesun)."""
+    ``done`` True/False jen hotové / jen ty, které se teprve stahují (fronta, chyba, přesun);
+    ``sort`` viz ``DOWNLOAD_SORTER`` (bez něj od naposledy přidaného)."""
     cards, posters = [], {}
     items = sorted(state["downloads"].values(), key=lambda entry: -(entry.get("added") or 0))
     videos = {entry.get("vid"): lib.find_video(entry.get("vid") or "") for entry in items}
@@ -2648,6 +2742,7 @@ def _download_cards(lib, state, limit=None, episodes=None, done=None):
     if done is not None:
         items = [entry for entry in items
                  if (entry.get("state") == "done" and not entry.get("move_to")) == done]
+    items = _download_order(lib, items, videos, sort)
     for entry in items[:limit] if limit else items:
         vid = entry.get("vid") or ""
         total = entry.get("total") or 0
@@ -2694,7 +2789,10 @@ def downloads(params):
     """Stažená videa; ``kind`` ``movie`` / ``episode`` vybere jen filmy / jen díly seriálů."""
     episodes = {"movie": False, "episode": True}.get(params.get("kind"))
     with _library() as lib:
-        cards = _download_cards(lib, _state(lib), episodes=episodes)
+        cards = _download_cards(lib, _state(lib), episodes=episodes,
+                                sort=_download_sort(params["kind"]) if episodes is not None else "")
+    if episodes is not None and len(cards) > 1:
+        cards.insert(0, _download_sort_card(params["kind"]))
     title = {False: "Stažené filmy", True: "Stažené díly"}.get(episodes, "Stahování")
     if cards and episodes is None:
         # správa úložiště na konci výpisu: kam se stahuje a přesun stažených souborů mezi disky
@@ -3059,7 +3157,8 @@ ACTIONS.update(app_health.ACTIONS)
 ACTIONS.update(app_guide.ACTIONS)
 ACTIONS.update(app_subtitles.ACTIONS)
 ACTIONS.update({
-    "downloads": downloads, "download_add": download_add, "download_next": download_next,
+    "downloads": downloads, "downloads_sorts": downloads_sorts, "downloads_sort_set": downloads_sort_set,
+    "download_add": download_add, "download_next": download_next,
     "download_progress": download_progress, "download_finish": download_finish, "download_fail": download_fail,
     "download_remove": download_remove, "update_check": update_check,
     "download_move_plan": download_move_plan, "download_move": download_move, "move_next": move_next,
