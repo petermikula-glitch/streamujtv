@@ -115,10 +115,16 @@ def test_empty_home_leads_to_login_and_always_offers_television_and_tools(api):
     assert _titles(_section(api, "progress")["Rozkoukané"]) == ["Nic rozkoukaného"]
     television = _section(api, "ivysilani")                  # jen věci z iVysílání
     assert list(television) == ["Živé vysílání", "Kategorie"]
-    assert television["Živé vysílání"][0]["target"]["call"] == "ivys_play"
-    assert _titles(television["Kategorie"]) == ["Seriály", "Filmy"]
-    assert television["Kategorie"][0]["target"] == {"type": "list", "call": "ivys_category",
-                                                    "params": {"cid": "3976"}, "title": "Seriály"}
+    # obě řady potřebují odpověď ČT: aplikace si je donačte až po zobrazení, hlavní obrazovka na ČT nečeká
+    lazy = {row["title"]: row for row in sections[5]["rows"]}
+    assert television == {"Živé vysílání": [], "Kategorie": []}
+    assert (lazy["Živé vysílání"]["call"], lazy["Živé vysílání"]["params"]) == ("ivys_live", {"quick": True})
+    assert (lazy["Kategorie"]["call"], lazy["Kategorie"]["optional"]) == ("ivys_menu_row", True)
+    assert api("ivys_live", quick=True)["items"][0]["target"]["call"] == "ivys_play"
+    categories = api("ivys_menu_row")["items"]
+    assert _titles(categories) == ["Seriály", "Filmy"]
+    assert categories[0]["target"] == {"type": "list", "call": "ivys_category",
+                                       "params": {"cid": "3976"}, "title": "Seriály"}
     tools = _section(api, "tools")["Nástroje"]
     # Hledání (lupa je nahoře všude), synchronizace a doplnění hodnocení (běží samy; ručně v Nastavení) tu nejsou.
     # Stahování má vlastní sekci v postranní nabídce.

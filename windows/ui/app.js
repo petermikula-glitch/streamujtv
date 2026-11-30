@@ -224,9 +224,62 @@ function cardNode(card, onOpen) {
 // (vlastní malby „res:“ jako avatar profilu se počítají k dlaždicím, plakát filmu ne)
 const onlyTiles = (cards) => cards.length > 0 && cards.every((card) => !card.image || card.image.startsWith("res:"));
 
+// Řada, kterou si okno donačte samo, až je vidět (`call` v datech řady: právě populární, nově přidané,
+// doporučení, živé vysílání a kategorie iVysílání) – hlavní obrazovka tak nečeká na síť. Naposledy
+// načtené karty se ukážou hned; řada, která hlásí `hide` (nebo se nenačte a žádné karty nemá), chybí.
+// Dokud se její tituly ověřují (`refresh`), ptá se znovu.
+const LAZY_FRESH = 30000;      // ms: čerstvě načtená řada se při překreslení neptá znovu
+const lazyCards = new Map();   // klíč řady → naposledy načtené karty
+const lazyAt = new Map();      // klíč řady → kdy se načetla
+const lazyBusy = new Set();    // řady, na jejichž odpověď se čeká
+const lazyShown = new Map();   // klíč řady → její právě vykreslená podoba (obrazovka se překresluje častěji, než řada načítá)
+
+function lazyRow(row, onOpen) {
+  const wrap = el("div", "lazy-row");
+  const key = row.call + "|" + JSON.stringify(row.params || {});
+  const fill = (items) => {
+    const inside = wrap.contains(document.activeElement);
+    const index = inside ? [...wrap.querySelectorAll(".card")].indexOf(document.activeElement) : -1;
+    wrap.innerHTML = "";
+    if (!items || !items.length) return;
+    wrap.append(el("h2", "row", row.title || ""));
+    const list = el("div", onlyTiles(items) ? "tiles" : "row-items");
+    for (const card of items) list.append(cardNode(card, onOpen));
+    wrap.append(list);
+    if (index >= 0) (list.children[Math.min(index, list.children.length - 1)] || list).focus();
+  };
+  fill(lazyCards.get(key));
+  lazyShown.set(key, {wrap, fill});
+  if (Date.now() - (lazyAt.get(key) || 0) > LAZY_FRESH) lazyLoad(key, row);
+  return wrap;
+}
+
+async function lazyLoad(key, row) {
+  if (lazyBusy.has(key)) return;                  // odpověď, na kterou se čeká, doplní i nově vykreslenou řadu
+  lazyBusy.add(key);
+  let answer;
+  try { answer = await api(row.call, row.params || {}); } finally { lazyBusy.delete(key); }
+  if (!answer.ok) return;                         // bez připojení zůstane, co bylo (nebo nic)
+  const data = answer.data || {};
+  const items = data.hide ? [] : data.items || [];
+  const changed = JSON.stringify(items) !== JSON.stringify(lazyCards.get(key) || []);
+  lazyCards.set(key, items);
+  lazyAt.set(key, Date.now());
+  const shown = lazyShown.get(key);
+  if (!shown || !document.contains(shown.wrap)) return;   // řada už není vidět: příště se ukáže z paměti
+  if (changed || !shown.wrap.firstChild) shown.fill(items);
+  if (data.refresh) {
+    setTimeout(() => {
+      const now = lazyShown.get(key);
+      if (now && document.contains(now.wrap)) lazyLoad(key, row);
+    }, Math.max(2, data.refresh) * 1000);
+  }
+}
+
 function rowsNode(rows, onOpen) {
   const box = el("div", "rows");
   for (const row of rows || []) {
+    if (row.call) { box.append(lazyRow(row, onOpen)); continue; }
     if (!row.items || !row.items.length) continue;
     box.append(el("h2", "row", row.title || ""));
     const items = el("div", onlyTiles(row.items) ? "tiles" : "row-items");
@@ -459,7 +512,9 @@ function openDrop(navitem, index) {
   drop.innerHTML = "";
   const entries = [];
   for (const row of data.rows || []) {
-    const items = (row.items || []).filter(navigation).slice(0, DROP_ROW);
+    // řada, která se donačítá sama (kategorie iVysílání), se bere z toho, co se načetlo naposledy
+    const cards = row.call ? lazyCards.get(row.call + "|" + JSON.stringify(row.params || {})) || [] : row.items || [];
+    const items = cards.filter(navigation).slice(0, DROP_ROW);
     if (!items.length) continue;
     if (row.title) entries.push({head: row.title});
     for (const card of items) entries.push({card});

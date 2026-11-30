@@ -982,7 +982,10 @@ def _progress_rows(lib, state):
 
 
 def _ivysilani_rows(lib):
-    rows = [{"title": "Živé vysílání", "items": ivys_live({"quick": True})["items"]}]
+    """Sekce iVysílání. Živé vysílání a kategorie potřebují odpověď ČT: řady mají místo karet ``call``
+    a aplikace si je donačte až po zobrazení sekce – hlavní obrazovka na ČT nečeká (dřív se bez
+    připojení nebo při pomalé odpovědi ČT otevírala o několik sekund déle)."""
+    rows = [{"title": "Živé vysílání", "items": [], "call": "ivys_live", "params": {"quick": True}}]
     progress = _ivys_in_progress(lib)
     if progress:
         rows.append({"title": "Rozkoukané", "items": progress})
@@ -993,18 +996,20 @@ def _ivysilani_rows(lib):
         shows.append(_card("Moje pořady", _target("list", "ivys_favorites", {}, "Moje pořady"), "S počty nových dílů",
                            icon="favorites"))
         rows.append({"title": "Moje pořady", "items": shows})
-    categories = []
-    try:
-        # krátký limit: hlavní obrazovka nesmí bez připojení čekat desítky sekund
-        for category in _ivys_quick("ivys:menu", TTL["menu"], lambda: _ivys(timeout=4).menu()):
-            categories.append(_card(category["title"], _target(
-                "list", "ivys_category", {"cid": category["id"]}, category["title"]), "iVysílání",
-                icon=IVYS_ICONS.get(category["title"], "folder")))
-    except ivysilani.IvysilaniError:
-        pass  # bez připojení zůstane aspoň živé vysílání
-    if categories:
-        rows.append({"title": "Kategorie", "items": categories})
+    rows.append({"title": "Kategorie", "items": [], "call": "ivys_menu_row", "params": {}, "optional": True})
     return rows
+
+
+def ivys_menu_row(params):
+    """Řada Kategorie v sekci iVysílání (donačítá se po zobrazení); bez připojení se neukáže (``hide``)."""
+    try:
+        # krátký limit: řada nesmí bez připojení čekat desítky sekund
+        categories = _ivys_quick("ivys:menu", TTL["menu"], lambda: _ivys(timeout=4).menu())
+    except ivysilani.IvysilaniError:
+        return {"items": [], "hide": True}  # zůstane aspoň živé vysílání
+    cards = [_card(category["title"], _target("list", "ivys_category", {"cid": category["id"]}, category["title"]),
+                   "iVysílání", icon=IVYS_ICONS.get(category["title"], "folder")) for category in categories]
+    return {"items": cards} if cards else {"items": [], "hide": True}
 
 
 # ---------------------------------------------------------------------------
@@ -3045,7 +3050,7 @@ ACTIONS.update({
     "progress": progress, "sync": sync, "quick_sync": quick_sync, "enrich": enrich,
     "repair": repair, "repair_query": repair_query, "repair_apply": repair_apply, "repair_video": repair_video,
     "search_filters": search_filters,
-    "ivys_live": ivys_live, "ivys_category": ivys_category, "ivys_listing": ivys_listing, "ivys_show": ivys_show,
+    "ivys_live": ivys_live, "ivys_menu_row": ivys_menu_row, "ivys_category": ivys_category, "ivys_listing": ivys_listing, "ivys_show": ivys_show,
     "ivys_favorites": ivys_favorites, "ivys_favorite": ivys_favorite, "ivys_play": ivys_play,
 })
 
