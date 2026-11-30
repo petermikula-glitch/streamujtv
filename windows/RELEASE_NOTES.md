@@ -1,1 +1,1 @@
-Promítárna pro Windows 0.2.4. Titulky z OpenSubtitles: když jejich server odpoví chybou 500 nebo 503, program to zkusí znovu; když nejde jen přihlášení, hledá bez něj, a neplatné přihlášení si obnoví. Při delším výpadku napíše, že potíže má server OpenSubtitles.
+Promítárna pro Windows 0.2.5. Sekce Stažené: nová dlaždice Seřadit. Filmy jdou seřadit podle toho, kdy jste je stáhli, podle názvu, roku nebo hodnocení, díly podle seriálu a dílu. Volba se pamatuje a platí i ve výpisu Všechny.
