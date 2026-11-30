@@ -535,6 +535,15 @@ se poznačí a příště se nenabídne jako první. U vlastních souborů z kat
 z Objevuj „Stáhnout celou řadu“ (`discover_download_season`, jedno hledání na díl). V Nastavení jde
 zapnout mazání staženého souboru po dokoukání.
 
+**Stahování dílů dopředu** (`download_ahead`, nastavení `download_ahead` 0–2): když se díl seriálu
+z Objevuj pustí ze staženého souboru, přehrávač po spuštění zavolá `download_ahead` a logika zařadí
+ke stažení další díl nebo dva (ne zhlédnuté, stažené ani ty ve frontě; ne když by na disku zbylo méně
+než `AHEAD_SPARE`). Záznam o stažení má `auto` a takový díl se po dokoukání smaže (`progress_save`).
+
+**Znělka seriálu** (`intro_set`, `app_extras.intro`, `stream["intro"]`): uživatel jednou označí začátek
+a konec znělky, uloží se pro celý seriál a přehrávač ji u dalších dílů přeskočí jedním stiskem
+(tlačítko se samo nabídne, když znělka začne). Aplikace nic nerozpoznává.
+
 **Hlídání oblíbených** (`favorites_check`): oblíbený film z Objevuj, který na Přehraj.to nemá verzi
 v preferovaném jazyce a kvalitě (`meets_preferences`), se znovu vyhledává – po startu aplikace a při
 návratech na hlavní obrazovku, nejvýš jednou za 3 hodiny a pár titulů najednou. Když se taková verze

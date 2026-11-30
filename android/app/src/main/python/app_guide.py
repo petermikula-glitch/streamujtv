@@ -174,6 +174,11 @@ Stažený soubor má při přehrání přednost: hraje z disku, hned a bez inter
 
 V Nastavení jde zapnout „Mazat stažené po dokoukání“.
 
+„Stahovat další díly seriálu dopředu“ (v Nastavení: Vypnuto, Jeden díl, Dva díly) – když díl seriálu \
+pustíte ze staženého souboru, aplikace sama stáhne další díl (nebo dva), ať je připravený. Díl, který \
+si takto stáhla sama, po dokoukání smaže; díly stažené ručně nechává. Když na disku nezbývá dost \
+místa nebo díl na Přehraj.to není, nic se nestahuje.
+
 Disk naformátovaný jako FAT32 neuloží soubor větší než 4 GB – pro filmy ve vysoké kvalitě je lepší exFAT."""),
 
     ("iVysílání ČT", "Živě a pořady ČT", "history", """\

@@ -38,6 +38,7 @@ class SettingsFragment : GuidedStepSupportFragment() {
         const val OS_KEY = 12L
         const val OS_USER = 13L
         const val OS_PASSWORD = 14L
+        const val AHEAD = 15L
     }
 
     override fun onCreateGuidance(savedInstanceState: Bundle?): GuidanceStylist.Guidance {
@@ -104,6 +105,10 @@ class SettingsFragment : GuidedStepSupportFragment() {
         actions.add(
             GuidedAction.Builder(context).id(CLEANUP).title("Mazat stažené po dokoukání").description("").build()
         )
+        // seriál sledovaný ze stažených souborů: další díl (nebo dva) se stáhne sám, dokoukaný se smaže
+        actions.add(
+            GuidedAction.Builder(context).id(AHEAD).title("Stahovat další díly seriálu dopředu").description("").build()
+        )
         actions.add(
             GuidedAction.Builder(context).id(UPDATE).title("Zkontrolovat aktualizace")
                 .description("Verze ${Updater.currentVersion(context)}").build()
@@ -114,6 +119,8 @@ class SettingsFragment : GuidedStepSupportFragment() {
     private var downloadDir = ""
     private var choices = JSONObject()
     private var cleanup = false
+    private var ahead = 0            // kolik dalších dílů se stahuje dopředu (0 = vypnuto)
+    private var aheadChoices = 3     // 0, 1, 2
 
     private fun showCleanup() {
         setText(CLEANUP, if (cleanup) "Zapnuto – dokoukaný soubor se z disku smaže" else "Vypnuto")
@@ -163,6 +170,8 @@ class SettingsFragment : GuidedStepSupportFragment() {
             choices = data
             cleanup = data.optBoolean("delete_watched")
             showCleanup()
+            ahead = data.optInt("download_ahead")
+            setText(AHEAD, data.optString("download_ahead_text"))
             if (data.optBoolean("has_password")) {
                 findActionById(PASSWORD)?.title = "Heslo (uložené – vyplňte jen při změně)"
                 notifyActionChanged(findActionPositionById(PASSWORD))
@@ -208,6 +217,12 @@ class SettingsFragment : GuidedStepSupportFragment() {
                 if (!isAdded || data == null) return@call
                 cleanup = data.optBoolean("delete_watched")
                 showCleanup()
+            }
+            AHEAD -> Api.call("settings_set", JSONObject().put("download_ahead", (ahead + 1) % aheadChoices)) { result ->
+                val data = result.data
+                if (!isAdded || data == null) return@call
+                ahead = data.optInt("download_ahead")
+                setText(AHEAD, data.optString("download_ahead_text"))
             }
             UPDATE -> Updater.check(activity, force = true)
             BACK -> activity.finish()

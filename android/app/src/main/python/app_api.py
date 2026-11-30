@@ -1577,10 +1577,12 @@ def progress_save(params):
             lib.ivys_record_play(track[len(IVYS):], position, total)
         else:
             lib.record_play(track, position, total, started=bool(params.get("started")))
-    if position >= total and not track.startswith(IVYS) and _settings().get("delete_watched"):
+    if position >= total and not track.startswith(IVYS):
         entry = _downloads().get(track)
-        if entry and entry.get("state") == "done":
-            download_remove({"vid": track})   # dokoukaný stažený soubor uvolní místo na disku
+        # dokoukaný stažený soubor uvolní místo na disku: když je to zapnuté v Nastavení, a vždy díl,
+        # který si aplikace stáhla sama dopředu (``auto``, viz app_discover.download_ahead)
+        if entry and entry.get("state") == "done" and (entry.get("auto") or _settings().get("delete_watched")):
+            download_remove({"vid": track})
     return {"saved": True}
 
 
@@ -1629,6 +1631,18 @@ def link_failed(params):
 # Účet, synchronizace, metadata
 # ---------------------------------------------------------------------------
 
+# Stahování dalších dílů dopředu (u seriálu sledovaného ze stažených souborů): kolik dílů napřed
+AHEAD_TEXT = ("Vypnuto", "Jeden díl – dokoukaný se smaže", "Dva díly – dokoukané se smažou")
+
+
+def _download_ahead(settings=None):
+    try:
+        count = int((_settings() if settings is None else settings).get("download_ahead") or 0)
+    except (TypeError, ValueError):
+        count = 0
+    return count if 0 <= count < len(AHEAD_TEXT) else 0
+
+
 def settings_get(params):
     settings = _settings()
     prefs = _prefs(settings)
@@ -1637,6 +1651,8 @@ def settings_get(params):
             "prefer_language": prefs["language"], "prefer_quality": prefs["quality"],
             "min_quality": prefs["minimum"],
             "delete_watched": bool(settings.get("delete_watched")),
+            "download_ahead": _download_ahead(settings),
+            "download_ahead_text": AHEAD_TEXT[_download_ahead(settings)],
             # titulky z OpenSubtitles.com: klíč k rozhraní, jméno a heslo (heslo se nevrací)
             "os_key": settings.get("os_key", ""), "os_user": settings.get("os_user", ""),
             "has_os_password": bool(settings.get("os_password")),
@@ -1729,6 +1745,8 @@ def settings_set(params):
         for key in ("delete_watched", "onboarded"):   # přepínače
             if key in params and params[key] is not None:
                 settings[key] = bool(params[key])
+        if params.get("download_ahead") is not None:
+            settings["download_ahead"] = _download_ahead({"download_ahead": params["download_ahead"]})
         account.append(before != (settings.get("username"), settings.get("password")))
         account.append(wanted != tuple(settings.get(key) for key in watched))
         account.append(lowest != _prefs(settings)["minimum"])
@@ -2713,6 +2731,8 @@ def download_add(params):
                       # patří jiné verzi, a nenaváže na něj
                       "done": 0, "total": int(entry.get("total") or 0), "error": "", "subtitles": [],
                       "added": int(time.time())}
+        if params.get("auto"):
+            items[vid]["auto"] = True     # stáhla si aplikace sama dopředu: po dokoukání se smaže
         _save_downloads(items)
     return {"message": "Zařazeno ke stažení: %s" % title, "start": True}
 

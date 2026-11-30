@@ -498,6 +498,7 @@ class PlayerActivity : FragmentActivity() {
                         started = true
                         saveProgress(ended = false, first = true)
                         prefetchNext()
+                        downloadAhead()
                     }
                     watchIntro()
                 } else if (state == Player.STATE_ENDED) {
@@ -664,6 +665,18 @@ class PlayerActivity : FragmentActivity() {
             JSONObject().put("track", track).put("position", (if (skipped) total else exo.currentPosition) / 1000.0)
                 .put("total", total / 1000.0).put("ended", ended).put("started", first),
         )
+    }
+
+    /**
+     * Díl seriálu hraje ze staženého souboru: logika podle Nastavení zařadí ke stažení další díl nebo dva
+     * (viz download_ahead) a služba stahování je stáhne, zatímco se díváte.
+     */
+    private fun downloadAhead() {
+        if (!local || track.isEmpty() || !choice.startsWith("tv:")) return
+        val context = applicationContext
+        Api.call("download_ahead", JSONObject().put("track", track)) { result ->
+            if (result.data?.optBoolean("start") == true) DownloadService.start(context)
+        }
     }
 
     private fun groups(type: Int): List<Tracks.Group> =

@@ -101,6 +101,7 @@ def main():
     backend = Backend(app_api, None, None, paths.ui_dir())
     backend.player = Player(backend.call, paths.mpv_path(), conf_dir=data)
     backend.downloads = Downloads(backend.call, os.path.join(data, "Stažené"))
+    backend.player.start_downloads = backend.downloads.start   # díly stahované dopředu při sledování z disku
     backend.keeper = Keeper(backend.call)
     backend.keeper.start()
     # aktualizace: zbytky po té minulé pryč; novou verzi nabídne okno po spuštění (viz ``updater``)

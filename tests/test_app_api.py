@@ -5091,3 +5091,52 @@ def test_intro_of_a_series_is_remembered_for_all_its_episodes(api, monkeypatch):
     assert api("intro_set", key=first["intro"]["key"])["intro"]["length"] == 0            # zapomenout
     assert api("discover_episode_play", season=1, episode=1, **show)["intro"]["length"] == 0
     assert api("intro_set", key="", start=1, end=60) == {"saved": False}
+
+
+def test_next_episodes_download_ahead_while_watching_a_series_from_disk(api, monkeypatch, tmp_path):
+    # Seriál sledovaný ze stažených souborů: když se díl pustí z disku, aplikace sama zařadí ke stažení
+    # další díl nebo dva (podle Nastavení). Dokoukaný díl, který si stáhla sama, pak smaže.
+    files = {"Archa S01E0%d" % n: [_web(60 + n, "Archa S01E0%d CZ 1080p" % n, 1200, "1 GB")] for n in (1, 2, 3, 4)}
+    show = _series(api, monkeypatch, (1, 2, 3, 4), files=files)
+    disk = tmp_path / "usb"
+    disk.mkdir()
+
+    def fetch():
+        """Stažení jednoho souboru z fronty, jak to dělá služba aplikace."""
+        job = api("download_next", dir=str(disk))
+        open(job["path"], "wb").write(b"x" * 10)
+        api("download_finish", vid=job["vid"], size=10)
+        return job["vid"]
+
+    ids = {n: files["Archa S01E0%d" % n][0]["id"] for n in (1, 2, 3, 4)}
+    assert api("settings_get")["download_ahead"] == 0 and api("settings_get")["download_ahead_text"] == "Vypnuto"
+    api("discover_download_episode", season=1, episode=1, **show)                 # první díl stáhne uživatel
+    assert fetch() == ids[1]
+    first = api("discover_episode_play", season=1, episode=1, **show)
+    assert first["local"] is True
+    assert api("download_ahead", track=first["track"]) == {"start": False, "added": 0}     # vypnuto: nic
+
+    assert api("settings_set", download_ahead=2)["download_ahead"] == 2
+    assert api("settings_get")["download_ahead_text"].startswith("Dva díly")
+    assert api("download_ahead", track=first["track"]) == {"start": True, "added": 2}
+    queue = app_api._downloads()
+    assert set(queue) == {ids[1], ids[2], ids[3]} and queue[ids[2]]["auto"] is True and "auto" not in queue[ids[1]]
+    assert api("download_ahead", track=first["track"]) == {"start": False, "added": 0}     # už jsou ve frontě
+    assert fetch() == ids[2] and fetch() == ids[3]
+
+    api("progress_save", track=first["track"], position=1200, total=1200, ended=True)
+    assert ids[1] in app_api._downloads()                                         # ručně stažený díl zůstává
+    second = api("discover_episode_play", season=1, episode=2, **show)
+    assert second["local"] is True and second["track"] == ids[2]
+    assert api("download_ahead", track=second["track"]) == {"start": True, "added": 1}     # přibude jen čtvrtý
+    assert fetch() == ids[4]
+    api("progress_save", track=second["track"], position=1200, total=1200, ended=True)
+    assert ids[2] not in app_api._downloads()                                     # dokoukaný „dopředu“ je pryč
+    assert not [name for name in os.listdir(str(disk)) if "E02" in name]
+
+    fourth = api("discover_episode_play", season=1, episode=4, **show)             # poslední díl: není co stahovat
+    assert api("download_ahead", track=fourth["track"]) == {"start": False, "added": 0}
+    online = _web(99, "Kolja 1996 CZ", 6000)                                       # video, které není z disku
+    api("play", vid=online["id"], web_result=online)
+    assert api("download_ahead", track=online["id"]) == {"start": False, "added": 0}
+    assert api("settings_set", download_ahead=7)["download_ahead"] == 0            # nesmysl = vypnuto

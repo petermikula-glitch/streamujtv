@@ -239,6 +239,7 @@ class Player(object):
         self.intro = {}              # znělka přehrávaného seriálu: {"key", "start", "length"} (viz ``_intro``)
         self.intros = {}             # znělky označené za běhu programu (platí i po novém spuštění přehrávače)
         self.mark = None             # označený začátek znělky: čeká se na označení konce
+        self.start_downloads = None  # spustí stahování fronty (díly stahované dopředu, viz ``_ahead``)
         self.state = {"playing": False}
 
     def status(self):
@@ -380,6 +381,12 @@ class Player(object):
         self._command("af", "remove", "@noc")
         return self._command("af", "add", "@noc:" + NIGHT_FILTER)[0] if on else True
 
+    def _ahead(self, stream):
+        """Díl seriálu hraje ze staženého souboru: logika podle Nastavení zařadí ke stažení další díly."""
+        answer = self.call("download_ahead", {"track": stream.get("track") or ""}) or {}
+        if answer.get("start") and self.start_downloads is not None:
+            self.start_downloads()
+
     def _message(self, ipc, name):
         """Zpráva z klávesy v mpv (čte ji vlákno spojení): znělka se vyřídí vedle, ať čtení nestojí."""
         if name in ("promitarna-intro", "promitarna-intro-forget"):
@@ -447,6 +454,10 @@ class Player(object):
                 self.state["position"] = ipc.time
             if ipc.duration > 0 and (first or time.time() - last >= SAVE_EVERY):
                 self._save(stream, ipc, first=first)
+                if first and stream.get("local") and str(stream.get("choice") or "").startswith("tv:"):
+                    ahead = threading.Thread(target=self._ahead, args=(stream,), name="stahovani-dopredu")
+                    ahead.daemon = True
+                    ahead.start()
                 first, last = False, time.time()
         ended = ipc.eof or (ipc.duration > 0 and ipc.duration - ipc.time <= ENDED_WITHIN) or \
             (self.skipped is process and ipc.duration > 0)

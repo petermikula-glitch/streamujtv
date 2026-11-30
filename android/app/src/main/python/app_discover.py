@@ -8,6 +8,7 @@ jeho verze. Oblíbené jsou jen v aplikaci (favorites.json): položka katalogu, 
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -2870,6 +2871,84 @@ def _searched_next_episode(lib, video, state):
                       _version_card(versions[0], state)["target"], auto=True)
 
 
+def _following_episode(client, tmdb_id, season, episode):
+    """Díl, který podle TMDB následuje po ``season``×``episode``: ``((řada, díl), díly té řady, False)``.
+    Když žádný není: ``(None, {}, True)`` u dokoukané poslední řady, ``(None, …, False)`` u další řady,
+    která ještě díly nemá."""
+    episodes = client.season_episodes(int(tmdb_id), season)
+    # další díl podle číslování TMDB (čísla nemusejí jít po jedné)
+    later = sorted(int(number) for number in episodes if str(number).isdigit() and int(number) > episode)
+    if later:
+        return (season, later[0]), episodes, False
+    if not any(item["number"] == season + 1 for item in client.seasons(int(tmdb_id))):
+        return None, {}, True
+    episodes = client.season_episodes(int(tmdb_id), season + 1)
+    return ((season + 1, 1) if "1" in episodes else None), episodes, False
+
+
+AHEAD_SPARE = 500 * 1024 * 1024    # tolik místa má na disku po stažení dílu dopředu zůstat
+
+
+def download_ahead(params):
+    """Díl seriálu z Objevuj se pustil ze staženého souboru (``track``): zařadí ke stažení další díl nebo
+    dva (podle Nastavení), pokud nejsou stažené, ve frontě ani zhlédnuté. Tak je při sledování „z disku“
+    vždy připravený další díl; dokoukaný, který se stáhl takto sám, se smaže (``progress_save``).
+    Vrací ``{"start": bool}`` – jestli má aplikace spustit stahování. Nic nehlásí: je to jen pohodlí."""
+    track = str(params.get("track") or "")
+    count = api._download_ahead()
+    nothing = {"start": False, "added": 0}
+    if not count or not track:
+        return nothing
+    with api._library() as lib:
+        choice = lib.get_kv(api.ART_PREFIX + track) or ""
+        video = lib.find_video(track) or {}
+    playing = api._downloads().get(track) or {}
+    _prefix, tmdb_id, season, episode = (choice.split(":") + ["", "", ""])[:4]
+    if not (tmdb_id.isdigit() and season.isdigit() and episode.isdigit()) or playing.get("state") != "done" \
+            or not os.path.exists(playing.get("path") or ""):
+        return nothing                  # jen u dílu, který se opravdu hraje ze staženého souboru
+    season, episode, added = int(season), max(int(episode), int(video.get("episode_end") or 0)), 0
+    try:
+        client = _tmdb()
+        for _step in range(count):
+            following, episodes, _ended = _following_episode(client, tmdb_id, season, episode)
+            if not following:
+                break
+            season, episode = following
+            new_choice = "tv:%s:%d:%d" % (tmdb_id, season, episode)
+            with api._library() as lib:
+                info = _title_info(lib, "tv", tmdb_id)
+                state = api._title_state(lib, api._state(lib), "tv:%s" % tmdb_id)
+                seen = lib.get_kv(api.CHOICE_PREFIX + new_choice) in state["watched"]
+                saved = _saved_episodes(lib, state, tmdb_id).get(new_choice) or {}
+            if not info:
+                break
+            if seen or saved.get("state") in ("queued", "downloading") or (
+                    saved.get("state") == "done" and os.path.exists(saved.get("path") or "")):
+                continue                # zhlédnutý, stažený nebo už ve frontě: jde se na další
+            versions = _episode_versions([info["title"], info.get("orig") or ""], (season, episode), state,
+                                         new_choice, runtime=_episode_minutes(tmdb_id, season, episode, episodes))
+            if not versions:
+                break                   # díl na Přehraj.to není: dál se nehledá (nestahovat na přeskáčku)
+            best = sorted(versions, key=lambda version: version["bad"])[0]
+            size = api._size_bytes(best["result"].get("size"))
+            try:
+                free = shutil.disk_usage(os.path.dirname(playing["path"])).free
+            except OSError:
+                free = 0
+            if free and free - size < AHEAD_SPARE:
+                api._remember_error("stahování dopředu", "Na disku není dost místa pro další díl (%d×%02d)."
+                                    % (season, episode))
+                break
+            api.download_add({"vid": best["video"]["id"], "web_result": best["result"], "choice": new_choice,
+                              "auto": True})
+            added += 1
+    except (api.ApiError, TmdbError) as error:
+        # bez připojení nebo bez přihlášení: zkusí se zase u dalšího dílu; důvod je vidět v Diagnostice
+        api._remember_error("stahování dopředu", str(error))
+    return {"start": added > 0, "added": added}
+
+
 def _tmdb_next_episode(lib, choice, state, early=False, last=0):
     """Další díl seriálu z Objevuj: stejná řada, nebo první díl následující. Když další díl není
     (dokoukaný poslední díl poslední řady), seriál zmizí z Rozkoukaných – jen po dokoukání, ne když se
@@ -2878,21 +2957,12 @@ def _tmdb_next_episode(lib, choice, state, early=False, last=0):
     info = _title_info(lib, "tv", tmdb_id)
     if not info or not season.isdigit() or not episode.isdigit():
         return None
-    client = _tmdb()
     # ``last``: poslední díl v souboru s víc díly („S01E01-E02“) – pokračuje se až po něm
-    season, episode = int(season), max(int(episode), int(last or 0))
-    episodes = client.season_episodes(int(tmdb_id), season)
-    # další díl podle číslování TMDB (čísla nemusejí jít po jedné)
-    later = sorted(int(number) for number in episodes if str(number).isdigit() and int(number) > episode)
-    following = (season, later[0] if later else episode + 1)
-    if not later:
-        if not any(item["number"] == season + 1 for item in client.seasons(int(tmdb_id))):
-            if not early:
-                _series_done(lib, tmdb_id)
-            return None
-        following, episodes = (season + 1, 1), client.season_episodes(int(tmdb_id), season + 1)
-        if "1" not in episodes:
-            return None
+    following, episodes, ended = _following_episode(_tmdb(), tmdb_id, int(season), max(int(episode), int(last or 0)))
+    if not following:
+        if ended and not early:
+            _series_done(lib, tmdb_id)
+        return None
     new_choice = "tv:%s:%d:%d" % (tmdb_id, following[0], following[1])
     versions = _episode_versions([info["title"], info.get("orig") or ""], following, state, new_choice,
                                  runtime=_episode_minutes(tmdb_id, following[0], following[1], episodes))
@@ -3526,7 +3596,8 @@ def discover_person(params):
 ACTIONS = {
     "favorites": favorites, "favorite_toggle": favorite_toggle,
     "discover": discover, "discover_years": discover_years, "discover_genres": discover_genres,
-    "discover_sorts": discover_sorts, "discover_download_episode": discover_download_episode, "discover_title": discover_title,
+    "discover_sorts": discover_sorts, "discover_download_episode": discover_download_episode,
+    "download_ahead": download_ahead, "discover_title": discover_title,
     "discover_season": discover_season, "discover_episode": discover_episode, "discover_check": discover_check,
     "play_next": play_next, "play_other": play_other, "play_wrong": play_wrong, "wrong_clear": wrong_clear, "title_csfd": title_csfd, "favorites_check": favorites_check,
     "discover_download_season": discover_download_season, "discover_filters": discover_filters,

@@ -801,6 +801,9 @@ async function renderSettings(screen) {
   const osPassword = field("Heslo na OpenSubtitles", "os_password", "", true, data.has_os_password);
   const cleanup = el("button", "f btn", "Mazat stažené po dokoukání: " + (data.delete_watched ? "zapnuto" : "vypnuto"));
   cleanup.onclick = async () => { await api("settings_set", {delete_watched: !data.delete_watched}); renderSettings(screen); };
+  // seriál sledovaný ze stažených souborů: další díl (nebo dva) se stáhne sám, dokoukaný se smaže
+  const ahead = el("button", "f btn", "Stahovat další díly seriálu dopředu: " + (data.download_ahead_text || "Vypnuto"));
+  ahead.onclick = async () => { await api("settings_set", {download_ahead: ((data.download_ahead || 0) + 1) % 3}); renderSettings(screen); };
   const save = el("button", "f btn primary", "Uložit");
   save.onclick = async () => {
     const params = {username: user.value, tmdb_key: tmdb.value, download_dir: dir.value,
@@ -818,7 +821,7 @@ async function renderSettings(screen) {
   sync.onclick = () => openTarget({type: "command", call: "sync", params: {}}, "Synchronizace");
   const updates = el("button", "f btn", "Zkontrolovat aktualizace");
   updates.onclick = () => checkUpdate(true);
-  buttons.append(save, cleanup, check, sync, updates);
+  buttons.append(save, cleanup, ahead, check, sync, updates);
   form.append(buttons);
   box.append(form);
   user.focus();

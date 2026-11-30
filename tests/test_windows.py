@@ -666,3 +666,16 @@ def test_window_asks_the_program_about_updates(served, tmp_path):
     assert started["state"] == "failed" and "stránky vydání" in started["error"]
     applied = _post(url, "/local/update_apply", backend.token, {})[1]["data"]
     assert applied["applied"] is False and not backend.quit.is_set()
+
+
+def test_player_asks_for_next_episodes_when_an_episode_plays_from_disk():
+    """Díl seriálu hraje ze staženého souboru: přehrávač požádá logiku o stažení dalších dílů dopředu
+    a když něco přibylo do fronty, spustí stahování."""
+    from promitarna_win.player import Player
+    calls, started = [], []
+    answers = [{"start": True, "added": 1}, {"start": False, "added": 0}, None]
+    player = Player(lambda action, params: calls.append((action, params)) or answers.pop(0), "mpv")
+    player.start_downloads = lambda: started.append(True)
+    for _ in range(3):                                   # přibylo → stahuje se; nic nepřibylo ani chyba → ne
+        player._ahead({"track": "1:archa:01", "choice": "tv:77:1:1", "local": True})
+    assert calls == [("download_ahead", {"track": "1:archa:01"})] * 3 and started == [True]
