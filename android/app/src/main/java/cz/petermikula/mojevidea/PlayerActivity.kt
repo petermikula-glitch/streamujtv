@@ -58,6 +58,9 @@ class PlayerActivity : FragmentActivity() {
         const val CREDITS_MS = 120_000L          // tolik před koncem dílu (závěrečné titulky) se nabídne další díl
         const val CREDITS_SHARE = 0.08           // … u krátkých dílů nejvýš tato část jejich délky
         const val CREDITS_QUIET_MS = 8_000L      // tak dlouho po stisku ovladače se nabídka při titulcích neotevře
+        const val INTRO_WITHIN_MS = 600_000L     // jen v prvních deseti minutách dílu se nabízí znělka
+        const val INTRO_NEAR_MS = 10_000L        // tak blízko před označeným začátkem se skáče přesně na konec znělky
+        const val INTRO_TAIL_MS = 4_000L         // tolik před koncem znělky se už přeskočení samo nenabízí
     }
 
     private var player: ExoPlayer? = null
@@ -138,6 +141,19 @@ class PlayerActivity : FragmentActivity() {
     private var session = 0              // roste s každým dalším dílem: pozdní odpovědi starého dílu se zahodí
     private var lastKey = 0L             // kdy uživatel naposledy sáhl na ovladač
     private lateinit var nextEpisodeButton: Button
+    // Znělka seriálu: uživatel ji jednou označí (začátek a konec), pak ji u každého dílu přeskočí jedním
+    // stiskem. Pamatuje si ji logika pro celý seriál (stream.intro); aplikace sama nic nerozpoznává.
+    private lateinit var introButton: Button
+    private var introKey = ""            // seriál, ke kterému znělka patří; prázdné = není co nabízet (film, živě)
+    private var introStart = 0L          // ms od začátku dílu
+    private var introLength = 0L         // ms; 0 = znělka zatím není označená
+    private var introMark = -1L          // právě označený začátek: čeká se na označení konce
+    private var introOffered = ""        // u kterého dílu se už přeskočení samo nabídlo
+    private val introWatch = object : Runnable {
+        override fun run() {
+            if (offerIntro()) handler.postDelayed(this, 1000)
+        }
+    }
     private val credits = object : Runnable {
         override fun run() {
             checkCredits()
@@ -194,6 +210,9 @@ class PlayerActivity : FragmentActivity() {
         nextPlay.setOnClickListener { startNext() }
         nextEpisodeButton = findViewById(R.id.player_next_episode)
         nextEpisodeButton.setOnClickListener { playEarlyNext() }
+        introButton = findViewById(R.id.player_intro)
+        introButton.setOnClickListener { introPressed() }
+        introButton.setOnLongClickListener { introMenu() }
         findViewById<Button>(R.id.next_close).apply {
             // panel při titulcích: zavřít a dívat se dál; po dokoukání: zavřít přehrávač
             setOnClickListener { if (panelEarly) closeEarlyPanel() else finish() }
@@ -206,10 +225,11 @@ class PlayerActivity : FragmentActivity() {
         // horní lišta (název, čas konce, rychlé volby) se ukazuje spolu s ovládáním
         playerView.setControllerVisibilityListener(
             PlayerView.ControllerVisibilityListener { visibility ->
-                val hadFocus = top.hasFocus()
+                val hadFocus = top.hasFocus() || introButton.hasFocus()
                 top.visibility = if (nextPanel.visibility == View.VISIBLE) View.GONE else visibility
                 nextEpisodeButton.visibility = if (visibility == View.VISIBLE && earlyNext != null &&
                     earlyFor == track && nextPanel.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+                introButton.visibility = if (visibility == View.VISIBLE && introShown()) View.VISIBLE else View.GONE
                 handler.removeCallbacks(clock)
                 if (visibility == View.VISIBLE) handler.post(clock) else if (hadFocus) playerView.requestFocus()
             }
@@ -295,6 +315,7 @@ class PlayerActivity : FragmentActivity() {
             handler.removeCallbacks(clock)
             handler.post(clock)
         }
+        watchIntro()
     }
 
     /** Rozkoukané video: zeptat se, jestli navázat, nebo začít znovu. */
@@ -356,6 +377,9 @@ class PlayerActivity : FragmentActivity() {
         subtitleSearch = stream.optBoolean("subtitle_search") && subtitleOffer
         // „Jiný obsah?“ jen u titulu z Objevuj (ví se, co mělo hrát, a dá se vybrat jiná verze)
         wrongButton.visibility = if (subtitleOffer && choice.isNotEmpty()) View.VISIBLE else View.GONE
+        val intro = stream.optJSONObject("intro")?.takeIf { !stream.optBoolean("live") }
+        if (intro?.optString("key").orEmpty() != introKey) introMark = -1   // jiný seriál: rozdělané označení neplatí
+        applyIntro(intro)
         fun source(value: String): Uri = if (local) Uri.fromFile(File(value)) else Uri.parse(value)
         heading.text = stream.optString("title")
         live = stream.optBoolean("live")
@@ -475,6 +499,7 @@ class PlayerActivity : FragmentActivity() {
                         saveProgress(ended = false, first = true)
                         prefetchNext()
                     }
+                    watchIntro()
                 } else if (state == Player.STATE_ENDED) {
                     saveProgress(ended = true)
                     if (panelEarly && nextPanel.visibility == View.VISIBLE) {
@@ -1144,6 +1169,116 @@ class PlayerActivity : FragmentActivity() {
         showNextPanel(next, early = true)
     }
 
+    // --- znělka seriálu ---------------------------------------------------------------------------
+
+    private fun applyIntro(intro: JSONObject?) {
+        introKey = intro?.optString("key").orEmpty()
+        introStart = (intro?.optInt("start") ?: 0) * 1000L
+        introLength = (intro?.optInt("length") ?: 0) * 1000L
+        introButton.text = when {
+            introMark >= 0 -> "Znělka končí tady"
+            introLength > 0 -> "Přeskočit znělku"
+            else -> "Označit znělku"
+        }
+    }
+
+    /** Tlačítko znělky je k užitku jen na začátku dílu (a dokud se čeká na označení konce). */
+    private fun introShown(): Boolean {
+        val exo = player ?: return false
+        if (introKey.isEmpty() || live || nextPanel.visibility == View.VISIBLE) return false
+        val position = exo.currentPosition
+        return introMark >= 0 || position < INTRO_WITHIN_MS || (introLength > 0 && position < introStart + introLength)
+    }
+
+    private fun watchIntro() {
+        handler.removeCallbacks(introWatch)
+        if (player != null && introLength > 0 && introOffered != track) handler.post(introWatch)
+    }
+
+    /**
+     * Díl došel ke znělce: ukázat ovládání s výběrem na „Přeskočit znělku“, takže stačí stisknout OK.
+     * Jednou u každého dílu; kdo nic nestiskne, tomu ovládání samo zmizí a znělka dohraje.
+     * Vrací, jestli má hlídání pokračovat.
+     */
+    private fun offerIntro(): Boolean {
+        val exo = player ?: return false
+        if (introLength <= 0 || introKey.isEmpty() || introOffered == track) return false
+        val position = exo.currentPosition
+        if (position >= introStart + introLength - INTRO_TAIL_MS) return false   // znělka je pryč
+        if (position < introStart || !exo.isPlaying) return true
+        // stejně jako nabídka při titulcích: nebrat ovladač z ruky a nic přes otevřené okno
+        if (playerView.isControllerFullyVisible || top.hasFocus() || !hasWindowFocus() ||
+            nextPanel.visibility == View.VISIBLE || System.currentTimeMillis() - lastKey < CREDITS_QUIET_MS) return true
+        introOffered = track
+        playerView.showController()
+        handler.post { if (introButton.visibility == View.VISIBLE) introButton.requestFocus() }
+        return false
+    }
+
+    private fun introPressed() {
+        val exo = player ?: return
+        val position = exo.currentPosition
+        if (introMark >= 0) {
+            // druhý stisk: konec znělky – uloží se pro celý seriál
+            val start = introMark
+            introMark = -1
+            val key = introKey
+            Api.call("intro_set", JSONObject().put("key", key).put("start", start / 1000.0)
+                .put("end", position / 1000.0)) { result ->
+                if (isFinishing || isDestroyed || key != introKey) return@call
+                val saved = result.data?.optJSONObject("intro")
+                if (saved != null) lastStream?.put("intro", saved)   // platí i po novém sestavení přehrávače
+                applyIntro(saved ?: lastStream?.optJSONObject("intro"))
+                introOffered = track                                  // u tohoto dílu už je znělka za námi
+                Toast.makeText(this, result.data?.optString("toast")?.ifEmpty { null } ?: result.error
+                    ?: "Znělku se nepodařilo uložit.", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (introLength > 0) {
+            // u označeného místa přesně na konec znělky; jinde (díl s úvodní scénou) o její délku dál
+            val inside = position >= introStart - INTRO_NEAR_MS && position < introStart + introLength
+            var target = if (inside) introStart + introLength else position + introLength
+            val total = exo.duration
+            if (total != C.TIME_UNSET && total > 0) target = minOf(target, total - 1000)
+            introOffered = track
+            exo.seekTo(target.coerceAtLeast(0))
+            playerView.hideController()
+            return
+        }
+        introMark = position
+        applyIntro(lastStream?.optJSONObject("intro"))
+        Toast.makeText(this, "Začátek znělky je označený. Přetočte na její konec a stiskněte „Znělka končí tady“.",
+            Toast.LENGTH_LONG).show()
+    }
+
+    /** Podržení tlačítka: označit znělku znovu (jinak dlouhá, jinde), nebo rozdělané označení zrušit. */
+    private fun introMenu(): Boolean {
+        if (introMark >= 0) {
+            introMark = -1
+            applyIntro(lastStream?.optJSONObject("intro"))
+            Toast.makeText(this, "Označení znělky je zrušené.", Toast.LENGTH_SHORT).show()
+            return true
+        }
+        if (introLength <= 0) return false
+        AlertDialog.Builder(this)
+            .setTitle("Znělka tohoto seriálu")
+            .setMessage("Aplikace si pamatuje znělku dlouhou ${clockText(introLength)}. Když nesedí, " +
+                "zapomeňte ji a označte znovu: na začátku znělky „Označit znělku“, na konci „Znělka končí tady“.")
+            .setPositiveButton("Zapomenout") { _, _ ->
+                val key = introKey
+                Api.call("intro_set", JSONObject().put("key", key)) { result ->
+                    if (isFinishing || isDestroyed || key != introKey) return@call
+                    val saved = result.data?.optJSONObject("intro") ?: return@call
+                    lastStream?.put("intro", saved)
+                    applyIntro(saved)
+                }
+            }
+            .setNegativeButton("Zpět", null)
+            .showStyled()
+        return true
+    }
+
     /** Tlačítko „Další díl“: tento díl se počítá jako zhlédnutý a hned se pustí další. */
     private fun playEarlyNext() {
         val next = earlyNext ?: return
@@ -1176,6 +1311,7 @@ class PlayerActivity : FragmentActivity() {
         playerView.hideController()
         top.visibility = View.GONE
         nextEpisodeButton.visibility = View.GONE
+        introButton.visibility = View.GONE
         nextPanel.visibility = View.VISIBLE
         nextPlay.requestFocus()
         countdown = if (plays && next.optBoolean("auto") && !asks) NEXT_COUNTDOWN else 0
@@ -1228,6 +1364,8 @@ class PlayerActivity : FragmentActivity() {
         session++                        // odpovědi a časovače končícího dílu už neplatí
         handler.removeCallbacks(credits)
         nextEpisodeButton.visibility = View.GONE
+        introButton.visibility = View.GONE
+        introMark = -1                   // označený začátek znělky patřil ke končícímu dílu
         handler.removeCallbacks(tick)
         countdown = 0
         nextTarget = null
@@ -1291,6 +1429,7 @@ class PlayerActivity : FragmentActivity() {
         panelEarly = false
         nextPanel.visibility = View.GONE
         nextEpisodeButton.visibility = View.GONE
+        introButton.visibility = View.GONE
         release()
         playerView.hideController()
         playerView.useController = false
@@ -1305,6 +1444,7 @@ class PlayerActivity : FragmentActivity() {
     private fun release() {
         handler.removeCallbacks(saver)
         handler.removeCallbacks(credits)
+        handler.removeCallbacks(introWatch)
         handler.removeCallbacks(healthy)
         playerView.keepScreenOn = false
         val old = player
@@ -1337,6 +1477,7 @@ class PlayerActivity : FragmentActivity() {
         // konce na liště nikdo nevidí. Dřív běžely dál, dokud systém aplikaci neukončil.
         handler.removeCallbacks(saver)
         handler.removeCallbacks(clock)
+        handler.removeCallbacks(introWatch)
         handler.removeCallbacks(healthy)
         WatchNext.sync(this, delayMs = 1500)  // až se uloží pozice
         if (isFinishing) release()

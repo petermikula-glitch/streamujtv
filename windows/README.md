@@ -43,7 +43,9 @@ vlevo nahoře tlačítko Zpět.
 
 Ovládání: myš (boční tlačítko Zpět funguje), nebo klávesnice – šipky, Enter, Esc nebo Backspace (zpět), podržený Esc (hlavní nabídka), klávesa Menu,
 `m` nebo pravé tlačítko myši (nabídka karty), `/` (hledat). V mpv: mezerník, šipky, `#` zvuková stopa,
-`j` titulky, `f` celá obrazovka, `q` konec, `m` panel se zvukem a titulky v okně aplikace.
+`j` titulky, `f` celá obrazovka, `q` konec, `m` panel se zvukem a titulky v okně aplikace,
+`i` přeskočit znělku seriálu (poprvé `i` na jejím začátku a `i` na konci – pamatuje se pro celý seriál;
+`Ctrl+i` ji zapomene).
 
 ## Aktualizace programu
 

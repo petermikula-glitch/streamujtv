@@ -5073,3 +5073,21 @@ def test_file_without_a_year_must_fit_the_length_of_the_film(api, monkeypatch):
     rest = next(row for row in page["rows"] if row["title"] == "Ukázky a neúplné soubory")
     assert rest["items"][0]["subtitle"].startswith("jiná délka, než má mít")
     assert page["actions"][0]["target"]["params"]["vid"] == right["id"]
+
+
+def test_intro_of_a_series_is_remembered_for_all_its_episodes(api, monkeypatch):
+    # Znělku seriálu uživatel jednou označí (začátek a konec); přehrávač ji pak dostane u každého dílu
+    # téhož seriálu a jedním stiskem ji přeskočí. Film žádnou znělku nemá.
+    one, two = _web(81, "Archa S01E01 CZ 1080p", 1200, "1 GB"), _web(82, "Archa S01E02 CZ 1080p", 1200, "1 GB")
+    show = _series(api, monkeypatch, (1, 2), files={"Archa S01E01": [one], "Archa S01E02": [two]})
+    first = api("discover_episode_play", season=1, episode=1, **show)
+    assert first["intro"] == {"key": "tv:%s" % show["id"], "start": 0, "length": 0}      # zatím neznámá
+    saved = api("intro_set", key=first["intro"]["key"], start=42.4, end=107.9)
+    assert saved["intro"] == {"key": first["intro"]["key"], "start": 42, "length": 65} and "1:05" in saved["toast"]
+    assert api("discover_episode_play", season=1, episode=2, **show)["intro"] == saved["intro"]   # další díl
+    assert "Znělka má mít" in api("intro_set", key=first["intro"]["key"], start=42, end=44)["error"]   # dvě sekundy
+    assert "Znělka má mít" in api("intro_set", key=first["intro"]["key"], start=0, end=3600)["error"]
+    assert api("discover_episode_play", season=1, episode=1, **show)["intro"]["length"] == 65     # platí dál ta dobrá
+    assert api("intro_set", key=first["intro"]["key"])["intro"]["length"] == 0            # zapomenout
+    assert api("discover_episode_play", season=1, episode=1, **show)["intro"]["length"] == 0
+    assert api("intro_set", key="", start=1, end=60) == {"saved": False}

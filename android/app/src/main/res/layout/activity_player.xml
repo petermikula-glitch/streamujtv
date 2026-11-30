@@ -101,6 +101,24 @@
             android:visibility="gone" />
     </LinearLayout>
 
+    <!-- díl seriálu: přeskočit znělku, nebo ji poprvé označit (ukazuje se s ovládáním na začátku dílu) -->
+    <Button
+        android:id="@+id/player_intro"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="48dp"
+        android:layout_marginBottom="176dp"
+        android:background="@drawable/player_button_bg"
+        android:minWidth="0dp"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:text="Přeskočit znělku"
+        android:textAllCaps="false"
+        android:textColor="@color/player_button_text"
+        android:textSize="17sp"
+        android:visibility="gone" />
+
     <!-- díl seriálu: přejít na další díl kdykoli během přehrávání (ukazuje se s ovládáním) -->
     <Button
         android:id="@+id/player_next_episode"

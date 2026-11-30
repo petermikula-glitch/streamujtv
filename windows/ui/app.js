@@ -921,7 +921,7 @@ function renderPlaying(screen) {
   box.innerHTML = "";
   const panel = el("div", "playing-panel");
   panel.append(el("h1", "", screen.stream.title || ""),
-    el("div", "keys", "Film hraje v okně přehrávače. Klávesou M v přehrávači se sem vrátíte; mezerník – pauza, šipky – posun, F – celá obrazovka, Q – konec."));
+    el("div", "keys", "Film hraje v okně přehrávače. Klávesou M v přehrávači se sem vrátíte; mezerník – pauza, šipky – posun, F – celá obrazovka, Q – konec. U seriálu I – přeskočit znělku (poprvé I na jejím začátku a I na konci)."));
   const actions = el("div", "actions");
   const resume = el("button", "f btn primary", "▶  Zpět k filmu");
   resume.onclick = () => local("player_show", {visible: true});

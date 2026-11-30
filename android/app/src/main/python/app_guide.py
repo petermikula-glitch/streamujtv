@@ -114,7 +114,14 @@ Co zvolíte u jednoho dílu, platí pro celý seriál.
 Rozkoukané video se zeptá, jestli navázat, nebo začít znovu. U dílu seriálu je s ovládáním vpravo \
 dole tlačítko „Další díl“: pustí další díl hned (tento se počítá jako zhlédnutý). Při závěrečných \
 titulcích se další díl nabídne sám a po deseti sekundách se pustí; přechodem na Zavřít odpočet \
-zastavíte a díváte se dál."""),
+zastavíte a díváte se dál.
+
+Znělka seriálu – na začátku dílu je s ovládáním vpravo dole tlačítko „Označit znělku“. Stiskněte ho, \
+když znělka začíná, přetočte na její konec a stiskněte „Znělka končí tady“. Aplikace si znělku \
+zapamatuje pro celý seriál: u dalších dílů se tlačítko „Přeskočit znělku“ samo nabídne, jakmile \
+znělka začne, a stačí stisknout OK. Když díl začíná úvodní scénou, vyvolejte ovládání a tlačítko \
+stiskněte, až znělka začne – skočí o její délku dál. Podržení tlačítka znělku zapomene (když nesedí). \
+Aplikace znělku sama nepoznává, pamatuje si jen to, co označíte."""),
 
     ("Jazyk a kvalita", "Dabing, titulky, 4K", "settings:movies", """\
 Dlaždice „Jazyk a kvalita přehrávání“ v Nástrojích nastavuje pro celou aplikaci tři věci:

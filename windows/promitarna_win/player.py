@@ -18,6 +18,11 @@ import time
 
 SAVE_EVERY = 15          # s: jak často se ukládá, kde se je
 MENU_KEYS = ("m", "M")   # klávesy v mpv: film se zmenší a v okně aplikace se ukáže panel se zvukem a titulky
+# Znělka seriálu: klávesou I se přeskočí; poprvé se jí označí začátek a pak konec (pamatuje se pro
+# celý seriál). Ctrl+I ji zapomene. (I jinak v mpv ukazuje technické údaje o videu.)
+INTRO_KEYS = ("i", "I")
+INTRO_FORGET_KEYS = ("Ctrl+i",)
+INTRO_NEAR = 10          # s: tak blízko před označeným začátkem se skáče přesně na konec znělky
 LANG_CODES = {"cs": "cs,cze,ces", "sk": "sk,slk,slo", "en": "en,eng"}
 # pozadí titulků (mpv 0.38+: --sub-border-style); barva pozadí jako r/g/b/a
 SUB_BACKGROUNDS = {
@@ -135,6 +140,7 @@ class _Ipc(object):
         self.duration = 0.0
         self.eof = False
         self.menu = 0            # kolikrát uživatel v mpv stiskl klávesu panelu
+        self.on_message = None   # co s ostatními zprávami z kláves (znělka): ``on_message(název)``
         self._stream = None
         self._lock = threading.Lock()
         self._next = 100
@@ -195,8 +201,12 @@ class _Ipc(object):
                         slot[1] = event
                         slot[0].set()
                     continue
-                if event.get("event") == "client-message" and (event.get("args") or [""])[0] == "promitarna-menu":
-                    self.menu += 1
+                if event.get("event") == "client-message":
+                    name = (event.get("args") or [""])[0]
+                    if name == "promitarna-menu":
+                        self.menu += 1
+                    elif self.on_message is not None:
+                        self.on_message(name)
                     continue
                 if event.get("event") != "property-change":
                     continue
@@ -226,6 +236,9 @@ class Player(object):
         self.ipc = None
         self.log_file = ""
         self.audio = {}
+        self.intro = {}              # znělka přehrávaného seriálu: {"key", "start", "length"} (viz ``_intro``)
+        self.intros = {}             # znělky označené za běhu programu (platí i po novém spuštění přehrávače)
+        self.mark = None             # označený začátek znělky: čeká se na označení konce
         self.state = {"playing": False}
 
     def status(self):
@@ -244,6 +257,10 @@ class Player(object):
             with open(path, "w", encoding="utf-8") as conf:
                 for key in MENU_KEYS:
                     conf.write("%s script-message promitarna-menu\n" % key)
+                for key in INTRO_KEYS:
+                    conf.write("%s script-message promitarna-intro\n" % key)
+                for key in INTRO_FORGET_KEYS:
+                    conf.write("%s script-message promitarna-intro-forget\n" % key)
             return path
         except OSError:
             return ""
@@ -261,6 +278,9 @@ class Player(object):
         ipc = r"\\.\pipe\%s" % name if sys.platform == "win32" else os.path.join(
             os.environ.get("TMPDIR", "/tmp"), name + ".sock")
         self.audio = dict(audio or {})
+        intro = dict(stream.get("intro") or {}) if not stream.get("live") else {}
+        self.intro = self.intros.get(intro.get("key"), intro) if intro.get("key") else {}
+        self.mark = None
         self.log_file = os.path.join(self.conf_dir, "mpv.log") if self.conf_dir else ""
         if self.log_file:
             try:
@@ -360,6 +380,47 @@ class Player(object):
         self._command("af", "remove", "@noc")
         return self._command("af", "add", "@noc:" + NIGHT_FILTER)[0] if on else True
 
+    def _message(self, ipc, name):
+        """Zpráva z klávesy v mpv (čte ji vlákno spojení): znělka se vyřídí vedle, ať čtení nestojí."""
+        if name in ("promitarna-intro", "promitarna-intro-forget"):
+            thread = threading.Thread(target=self._intro, args=(ipc, name.endswith("-forget")), name="mpv-intro")
+            thread.daemon = True
+            thread.start()
+
+    def _intro(self, ipc, forget=False):
+        """Klávesa I: známou znělku přeskočí; neznámé označí začátek a druhým stiskem konec (uloží se
+        pro celý seriál). Ctrl+I ji zapomene. Co se stalo, napíše mpv do obrazu."""
+        def say(text):
+            ipc.request(["show-text", text, 6000])
+
+        intro = self.intro
+        key = intro.get("key")
+        if not key:
+            say("Znělka se přeskakuje jen u dílů seriálu.")
+            return
+        now = ipc.time
+        if forget or self.mark is not None:
+            start, self.mark = self.mark, None
+            request = {"key": key} if forget else {"key": key, "start": start, "end": now}
+            answer = self.call("intro_set", request) or {}
+            if answer.get("intro"):
+                self.intro = self.intros[key] = answer["intro"]
+                say((answer.get("toast") or "") + (" Klávesou I ji označíte znovu." if forget else ""))
+            else:
+                say("Znělka má mít 5 sekund až 10 minut. Označte ji znovu: I na začátku a I na konci.")
+            return
+        length = intro.get("length") or 0
+        if length > 0:
+            # u označeného místa přesně na konec znělky; jinde (díl s úvodní scénou) o její délku dál
+            start = intro.get("start") or 0
+            target = start + length if start - INTRO_NEAR <= now < start + length else now + length
+            if ipc.duration > 0:
+                target = min(target, ipc.duration - 1)
+            ipc.request(["seek", target, "absolute"])
+            return
+        self.mark = now
+        say("Začátek znělky je označený. Přetočte na její konec a stiskněte znovu I.")
+
     def show(self, visible=True):
         """Film zpátky přes celou obrazovku (``visible``), nebo zmenšit, ať je vidět okno aplikace."""
         if visible:
@@ -374,6 +435,7 @@ class Player(object):
     def _watch(self, process, path, stream):
         ipc = _Ipc(path)
         if ipc.connect(alive=lambda: process.poll() is None):
+            ipc.on_message = lambda name: self._message(ipc, name)
             self.ipc = ipc
             reader = threading.Thread(target=ipc.listen, name="mpv-ipc")
             reader.daemon = True

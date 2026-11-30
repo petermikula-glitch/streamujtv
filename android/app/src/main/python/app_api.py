@@ -1451,6 +1451,10 @@ def play(params):
         tracks = app_extras.tracks(lib, ":".join(choice.split(":")[:2]) if choice.startswith("tv:")
                                    else video["meta_key"])
         own = app_subtitles.saved(lib, vid)        # titulky stažené dřív z OpenSubtitles: přidají se samy
+        # znělka se pamatuje pro celý seriál; u filmu žádná není
+        series = ":".join(choice.split(":")[:2]) if choice.startswith("tv:") else \
+            (video["meta_key"] or "") if video["kind"] == "episode" else ""
+        intro = app_extras.intro(lib, series) if series else None
     title = _video_title(video, meta)
     position = point[0] if point and not params.get("restart") else 0
     search = app_subtitles.configured()            # přehrávač nabídne „Najít titulky (OpenSubtitles)“
@@ -1464,14 +1468,14 @@ def play(params):
                 "subtitle_langs": [lang for _path, lang in own] + ["cs"] * len(files),
                 "position": position, "title": title, "track": vid, "live": False, "hls": False, "tracks": tracks,
                 "episode": video["kind"] == "episode", "choice": choice,
-                "subtitle_search": search}
+                "subtitle_search": search, "intro": intro}
     url, subtitles = _stream_link(vid, bool(params.get("fresh")))
     return {"url": url, "local": False, "headers": {"User-Agent": provider.USER_AGENT},
             "subtitles": [path for path, _lang in own] + list(subtitles.values()),
             "subtitle_langs": [lang for _path, lang in own] + [_subtitle_lang(key) for key in subtitles],
             "position": position, "title": title,
             "track": vid, "live": False, "hls": False, "tracks": tracks, "subtitle_search": search,
-            "episode": video["kind"] == "episode", "choice": choice}
+            "episode": video["kind"] == "episode", "choice": choice, "intro": intro}
 
 
 def _episode_code(video, separator="×"):

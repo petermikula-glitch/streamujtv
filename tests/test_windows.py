@@ -363,6 +363,88 @@ def test_player_panel_switches_tracks_and_subtitle_style(tmp_path):
     assert ["set_property", "window-minimized", True] in commands
 
 
+FAKE_MPV_INTRO = textwrap.dedent("""
+    import json, socket, sys, time
+    path = [arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("--input-ipc-server=")][0]
+    log = open(sys.argv[-1], "a")                # adresa videa = soubor se záznamem příkazů
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    server.listen(1)
+    connection, _ = server.accept()
+    stream = connection.makefile("rwb", buffering=0)
+    def send(message):
+        stream.write((json.dumps(message) + "\\n").encode())
+    # co divák postupně mačká: (čas ve videu, klávesa) – další stisk až po odpovědi na ten předchozí
+    presses = [(42.4, "promitarna-intro"), (107.9, "promitarna-intro"), (40.0, "promitarna-intro"),
+               (300.0, "promitarna-intro"), (310.0, "promitarna-intro-forget"), (5.0, "promitarna-intro")]
+    def press():
+        if presses:
+            position, name = presses.pop(0)
+            send({"event": "property-change", "name": "time-pos", "data": position})
+            send({"event": "client-message", "args": [name]})
+    send({"event": "property-change", "name": "duration", "data": 1200.0})
+    press()
+    for line in stream:
+        message = json.loads(line.decode())
+        command = message.get("command") or []
+        if command and command[0] == "quit":
+            break
+        if "request_id" in message:
+            send({"request_id": message["request_id"], "error": "success", "data": None})
+        if command and command[0] in ("show-text", "seek"):
+            log.write(json.dumps(command) + "\\n")
+            log.flush()
+            press()
+""")
+
+
+@pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="náhradní mpv potřebuje unixový soket")
+def test_intro_key_marks_the_intro_once_and_then_skips_it(tmp_path):
+    """Klávesa I v mpv: poprvé označí začátek a konec znělky (uloží se pro seriál), pak ji přeskakuje;
+    Ctrl+I ji zapomene."""
+    from promitarna_win.player import Player
+    script = tmp_path / "fake_mpv.py"
+    script.write_text(FAKE_MPV_INTRO, encoding="utf-8")
+    log = tmp_path / "commands.log"
+    log.write_text("", encoding="utf-8")
+    launcher = tmp_path / "mpv"
+    launcher.write_text("#!/bin/sh\nexec %s %s \"$@\"\n" % (sys.executable, script), encoding="utf-8")
+    launcher.chmod(0o755)
+    calls = []
+
+    def call(action, params):
+        calls.append((action, params))
+        if action != "intro_set":
+            return {}
+        if not params.get("end"):
+            return {"saved": True, "intro": {"key": params["key"], "start": 0, "length": 0}, "toast": "Zapomenuto."}
+        start, end = int(params["start"]), int(params["end"])
+        return {"saved": True, "intro": {"key": params["key"], "start": start, "length": end - start},
+                "toast": "Zapamatováno: znělka trvá 1:05."}
+
+    player = Player(call, str(launcher), conf_dir=str(tmp_path / "data"))
+    player.start({"url": str(log), "track": "1:archa:01", "title": "Archa 1×01",
+                  "intro": {"key": "tv:77", "start": 0, "length": 0}}, 0, {}, {"scale": 1.0})
+    for _ in range(80):
+        if len(log.read_text(encoding="utf-8").splitlines()) >= 6:
+            break
+        time.sleep(0.1)
+    conf = (tmp_path / "data" / "mpv-input.conf").read_text(encoding="utf-8")
+    assert "i script-message promitarna-intro\n" in conf and "Ctrl+i script-message promitarna-intro-forget" in conf
+    commands = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert commands[0][0] == "show-text" and "Začátek znělky je označený" in commands[0][1]
+    assert commands[1][:2] == ["show-text", "Zapamatováno: znělka trvá 1:05."]
+    assert commands[2] == ["seek", 107, "absolute"]            # u označeného místa: přesně na konec znělky
+    assert commands[3] == ["seek", 365.0, "absolute"]          # jinde (úvodní scéna): o délku znělky dál
+    assert commands[4][0] == "show-text" and commands[4][1].startswith("Zapomenuto.")
+    assert "Začátek znělky je označený" in commands[5][1]      # po zapomenutí se označuje znovu
+    sets = [params for action, params in calls if action == "intro_set"]
+    assert sets == [{"key": "tv:77", "start": 42.4, "end": 107.9}, {"key": "tv:77"}]
+    player.stop()
+    # zapomenutá znělka platí i pro další spuštění přehrávače v tomto běhu programu
+    assert player.intro == {"key": "tv:77", "start": 0, "length": 0} and player.intros["tv:77"]["length"] == 0
+
+
 def test_failed_playback_reports_why_from_the_mpv_log(tmp_path):
     """Video se nerozběhne: okno a Diagnostika dostanou důvod ze záznamu mpv (ne prázdné zavření okna)."""
     from promitarna_win.player import build_args, failure

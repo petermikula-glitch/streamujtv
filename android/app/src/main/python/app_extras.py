@@ -26,6 +26,8 @@ SETTINGS = ("prefer_language", "prefer_quality", "search_history", "favorites_ch
             "subtitle_size", "subtitle_background", "subtitle_color")
 LIVE = "profile_live"            # čí osobní stav je právě v katalogu (zapisuje se spolu s ním)
 TRACKS_PREFIX = "tracks:"        # zvuk a titulky naposledy zvolené u seriálu nebo filmu
+INTRO_PREFIX = "intro:"          # znělka seriálu: kde začíná a jak je dlouhá (přehrávač ji umí přeskočit)
+INTRO_SHORTEST, INTRO_LONGEST = 5, 600   # s; co je kratší nebo delší, znělka není (překlep ovladačem)
 _LOCK = threading.Lock()
 
 
@@ -401,6 +403,47 @@ def track_prefs(params):
     return {"saved": True}
 
 
+def intro(lib, key):
+    """Znělka seriálu pro přehrávač: ``{"key", "start", "length"}`` v sekundách; neznámá má délku 0.
+    Uživatel ji u seriálu jednou označí (začátek a konec) a přehrávač ji pak u každého dílu přeskočí
+    jedním stiskem. Aplikace sama nic nerozpoznává – hodnota je jen to, co uživatel označil."""
+    try:
+        saved = json.loads(lib.get_kv(INTRO_PREFIX + key) or "{}") if key else {}
+    except ValueError:
+        saved = {}
+    saved = saved if isinstance(saved, dict) else {}
+    try:
+        start, length = max(0, int(saved.get("start") or 0)), int(saved.get("length") or 0)
+    except (TypeError, ValueError):
+        start, length = 0, 0
+    if not INTRO_SHORTEST <= length <= INTRO_LONGEST:
+        start, length = 0, 0
+    return {"key": key, "start": start, "length": length}
+
+
+def intro_set(params):
+    """Zapamatuje znělku seriálu (``start`` a ``end`` v sekundách), nebo ji zapomene (bez ``end``)."""
+    key = str(params.get("key") or "")
+    if not key:
+        return {"saved": False}
+    try:
+        start, end = max(0, int(float(params.get("start") or 0))), int(float(params.get("end") or 0))
+    except (TypeError, ValueError):
+        start, end = 0, 0
+    with api._library() as lib:
+        if not end:
+            lib.set_kv(INTRO_PREFIX + key, "")
+            return {"saved": True, "intro": intro(lib, key), "toast": "Znělka tohoto seriálu je zapomenutá."}
+        length = end - start
+        if not INTRO_SHORTEST <= length <= INTRO_LONGEST:
+            raise api.ApiError("Znělka má mít %d sekund až %d minut. Označte její začátek a konec znovu."
+                               % (INTRO_SHORTEST, INTRO_LONGEST // 60))
+        lib.set_kv(INTRO_PREFIX + key, json.dumps({"start": start, "length": length}))
+        return {"saved": True, "intro": intro(lib, key),
+                "toast": "Zapamatováno: znělka trvá %d:%02d. U dalších dílů ji přeskočíte jedním stiskem."
+                         % (length // 60, length % 60)}
+
+
 # ---------------------------------------------------------------------------
 # Vzhled titulků (patří k profilu)
 # ---------------------------------------------------------------------------
@@ -593,7 +636,7 @@ def download_season(params):
 ACTIONS = {
     "profiles": profiles, "profile_avatars": profile_avatars, "profile_add": profile_add,
     "profile_rename": profile_rename, "profile_avatar": profile_avatar, "profile_delete": profile_delete,
-    "profile_switch": profile_switch, "watch_next": watch_next, "track_prefs": track_prefs,
+    "profile_switch": profile_switch, "watch_next": watch_next, "track_prefs": track_prefs, "intro_set": intro_set,
     "download_season": download_season, "subtitle_style": subtitle_style, "subtitle_style_set": subtitle_style_set,
     "audio_output_set": audio_output_set, "audio_delay_set": audio_delay_set, "audio_night_set": audio_night_set,
 }
