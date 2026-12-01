@@ -496,7 +496,8 @@ def test_download_queue_progress_local_playback_and_removal(api, tmp_path):
     assert film["subtitle"].startswith("Staženo · ") and "Smazat stažený soubor" in _titles(film["menu"])
     assert "už je stažené" in api("download_add", vid=REF)["error"]
     saved = _section(api, "downloads")                                       # hotové: řada Filmy a správa úložiště
-    assert list(saved) == ["Filmy", "Úložiště"] and saved["Filmy"][0]["subtitle"].startswith("Staženo")
+    assert list(saved) == ["Filmy k zhlédnutí", "Úložiště"]
+    assert saved["Filmy k zhlédnutí"][0]["subtitle"].startswith("Staženo")
     assert _titles(saved["Úložiště"]) == ["Kam stahovat", "Přesunout vše na jiný disk"]
     assert api("download_progress", vid=REF, done=1, total=2) == {"cancel": True}   # hotové se už nestahuje
 
@@ -5142,15 +5143,17 @@ def test_next_episodes_download_ahead_while_watching_a_series_from_disk(api, mon
     assert api("settings_set", download_ahead=7)["download_ahead"] == 0            # nesmysl = vypnuto
 
 
-def test_downloaded_films_and_episodes_can_be_sorted(api, monkeypatch, tmp_path):
-    # Sekce Stažené: filmy jdou seřadit podle názvu, roku a hodnocení, díly podle seriálu a dílu.
-    # Volba se pamatuje a platí pro řadu v sekci i pro výpis „Všechny“.
+def test_downloads_section_shows_what_to_watch_series_and_what_can_go(api, monkeypatch, tmp_path):
+    # Sekce Stažené podle toho, co se se staženým dělá: filmy k zhlédnutí (rozkoukané napřed), seriály
+    # (jedna karta na seriál, pustí další díl), zhlédnuté soubory ke smazání a volné místo. Výpis všech
+    # stažených filmů jde seřadit (dlaždice Seřadit jako v ostatních výpisech, volba se pamatuje).
     monkeypatch.setattr(app_api, "_stream_link", lambda vid, fresh=False: ("https://cdn.x/%s.mkv" % vid.split(":")[0], {}))
     films = (("21:zelary", "Zelary.2003.CZ.1080p", "Želary", 2003, 78), ("22:kolja", "Kolja.1996.CZ.1080p", "Kolja", 1996, 85),
              ("23:amadeus", "Amadeus.1984.CZ.1080p", "Amadeus", 1984, 93))
     episodes = [("3%d:archa" % n, "Archa.S01E%02d.CZ" % n) for n in (3, 1, 2)]
     disk = tmp_path / "usb"
     disk.mkdir()
+    api("settings_set", download_dir=str(disk))
     ids = {}
     with app_api._library() as lib:
         for number, (slug, raw, title, year, rating) in enumerate(films):
@@ -5169,40 +5172,58 @@ def test_downloaded_films_and_episodes_can_be_sorted(api, monkeypatch, tmp_path)
         job = api("download_next", dir=str(disk))
         open(job["path"], "wb").write(b"x" * 10)
         api("download_finish", vid=job["vid"], size=10)
+        with app_api._DOWNLOADS_LOCK:
+            saved = app_api._downloads()
+            saved[vid]["total"] = 2 * 1024 ** 3                # každý soubor „2 GB“
+            app_api._save_downloads(saved)
 
-    def row(name):
-        return _titles(_section(api, "downloads")[name])
+    section = _section(api, "downloads")
+    assert list(section) == ["Filmy k zhlédnutí", "Seriály", "Úložiště"]
+    assert _titles(section["Filmy k zhlédnutí"]) == ["Amadeus", "Kolja", "Želary", "Všechny stažené filmy"]
+    assert section["Filmy k zhlédnutí"][-1]["subtitle"] == "3 filmy"
+    show = section["Seriály"]
+    assert _titles(show) == ["Archa"] and show[0]["subtitle"] == "3 díly · Další 1×01"     # jedna karta na seriál
+    assert show[0]["target"] == {"type": "play", "call": "play", "params": {"vid": ids["Archa.S01E01.CZ"]}}
+    assert _titles(show[0]["menu"]) == ["Přehrát 1×01", "Stažené díly (3)", "Smazat všechny stažené díly"]
+    listed = show[0]["menu"][1]["target"]
+    assert [card["title"][-4:] for card in api(listed["call"], **listed["params"])["items"]] == ["1×01", "1×02", "1×03"]
+    assert section["Úložiště"][0]["subtitle"].startswith("Stažené zabírají 12,0 GB · volno ")
 
-    assert row("Filmy") == ["Seřadit", "Amadeus", "Kolja", "Želary"]                    # výchozí: naposledy stažené
-    assert _section(api, "downloads")["Filmy"][0]["subtitle"] == "Naposledy stažené"
-    tile = _section(api, "downloads")["Filmy"][0]["target"]
-    assert tile["type"] == "choices"
-    menu = api(tile["call"], **tile["params"])
-    assert [group["title"] for group in menu["filters"]] == ["Filmy", "Díly seriálů"]
-    assert _titles(menu["filters"][0]["options"]) == ["Naposledy stažené", "Podle názvu", "Podle roku (nejnovější)",
-                                                      "Podle hodnocení"]
+    api("progress_save", track=ids["Kolja"], position=600, total=6000)                      # rozkoukaný film napřed
+    api("progress_save", track=ids["Želary"], position=6000, total=6000, ended=True)       # zhlédnutý
+    api("progress_save", track=ids["Archa.S01E01.CZ"], position=1200, total=1200, ended=True)
+    api("progress_save", track=ids["Archa.S01E02.CZ"], position=300, total=1200)
+    section = _section(api, "downloads")
+    assert list(section) == ["Filmy k zhlédnutí", "Seriály", "Zhlédnuté – můžete smazat", "Úložiště"]
+    assert _titles(section["Filmy k zhlédnutí"]) == ["Kolja", "Amadeus", "Všechny stažené filmy"]
+    assert section["Seriály"][0]["subtitle"] == "3 díly · Pokračovat 1×02"
+    assert section["Seriály"][0]["target"]["params"]["vid"] == ids["Archa.S01E02.CZ"]
+    assert "Smazat zhlédnuté díly (1)" in _titles(section["Seriály"][0]["menu"])
+    clean = section["Zhlédnuté – můžete smazat"]
+    assert _titles(clean)[0] == "Smazat všechny zhlédnuté" and clean[0]["subtitle"] == "Uvolní 4,0 GB"
+    assert sorted(_titles(clean)[1:]) == ["Archa 1×01", "Želary"]
+    assert clean[0]["target"]["confirm"]["ok"] == "Smazat" and "2 zhlédnuté soubory" in clean[0]["target"]["confirm"]["text"]
 
-    def choose(group, title):
-        option = next(item for item in api("downloads_sorts", kind=group)["filters"][0]["options"] if item["title"] == title)
-        return api(menu["apply"], **option["params"])
+    every = api("downloads", kind="movie")                                                   # výpis všech filmů
+    assert _titles(every["items"]) == ["Seřadit", "Amadeus", "Kolja", "Želary"]
+    tile = every["items"][0]
+    assert tile["target"]["type"] == "filter" and tile["subtitle"] == "Naposledy stažené"
+    menu = api(tile["target"]["call"], **tile["target"]["params"])
+    options = {option["title"]: option["params"] for option in menu["filters"][0]["options"]}
+    assert list(options) == ["Naposledy stažené", "Podle názvu", "Podle roku (nejnovější)", "Podle hodnocení",
+                             "Podle velikosti (největší)"]
+    assert _titles(api("downloads", **options["Podle roku (nejnovější)"])["items"])[1:] == ["Želary", "Kolja", "Amadeus"]
+    assert _titles(api("downloads", kind="movie")["items"])[1:] == ["Želary", "Kolja", "Amadeus"]   # pamatuje se
+    assert _titles(api("downloads", **options["Podle hodnocení"])["items"])[1:] == ["Amadeus", "Kolja", "Želary"]
+    assert _titles(api("downloads", **options["Podle názvu"])["items"])[1:] == ["Amadeus", "Kolja", "Želary"]
 
-    choose("movie", "Podle roku (nejnovější)")
-    assert row("Filmy") == ["Seřadit", "Želary", "Kolja", "Amadeus"]
-    assert _section(api, "downloads")["Filmy"][0]["subtitle"] == "Podle roku (nejnovější)"
-    choose("movie", "Podle hodnocení")
-    assert row("Filmy") == ["Seřadit", "Amadeus", "Kolja", "Želary"]
-    choose("movie", "Podle názvu")
-    assert row("Filmy") == ["Seřadit", "Amadeus", "Kolja", "Želary"]
-    assert _titles(api("downloads", kind="movie")["items"]) == ["Seřadit", "Amadeus", "Kolja", "Želary"]   # i výpis Všechny
-    assert api("downloads_sorts", kind="movie")["filters"][0]["value"] == "Podle názvu"
-
-    assert [title[-4:] for title in row("Seriály")[1:]] == ["1×02", "1×01", "1×03"]     # naposledy stažené
-    assert api("downloads_sorts", kind="episode")["filters"][0]["title"] == "Díly seriálů"
-    choose("episode", "Podle seriálu a dílu")
-    assert [title[-4:] for title in row("Seriály")[1:]] == ["1×01", "1×02", "1×03"]
-    assert row("Filmy")[1:] == ["Amadeus", "Kolja", "Želary"]                           # filmy mají své řazení
-    assert "neznám" in api("downloads_sort_set", kind="episode", sort="rating")["error"]
-
-    api("download_remove", vid=ids["Kolja"])
-    api("download_remove", vid=ids["Amadeus"])
-    assert row("Filmy") == ["Želary"]                                                   # jeden film: není co řadit
+    target = clean[0]["target"]
+    assert api(target["call"], **target["params"])["message"] == "Smazáno: 2 soubory, uvolněno 4,0 GB."
+    remaining = set(app_api._downloads())
+    assert ids["Želary"] not in remaining and ids["Archa.S01E01.CZ"] not in remaining and ids["Kolja"] in remaining
+    assert "Zhlédnuté – můžete smazat" not in _section(api, "downloads")
+    gone = next(item for item in _section(api, "downloads")["Seriály"][0]["menu"]
+                if item["title"] == "Smazat všechny stažené díly")["target"]
+    assert api(gone["call"], **gone["params"])["message"] == "Smazáno: 2 soubory, uvolněno 4,0 GB."
+    assert "Seriály" not in _section(api, "downloads") and set(app_api._downloads()) == {ids["Kolja"], ids["Amadeus"]}
+    assert "co smazat" in api("downloads_delete")["error"]

@@ -17,6 +17,7 @@ Modul nesmí importovat nic z Androidu, aby šel testovat mimo něj.
 import hashlib
 import json
 import os
+import shutil
 import re
 import socket
 import threading
@@ -887,33 +888,67 @@ def _show_rows(lib, state):
 
 
 def _download_rows(lib, state):
-    """Sekce Stažené: co se právě stahuje, stažené filmy a díly seriálů (hrají i bez internetu) a správa
-    úložiště. Dřív bylo stahování na třech místech (Nástroje, složka Filmy, složka Seriály)."""
+    """Sekce Stažené podle toho, co se se staženým dělá: co se stahuje, filmy, které čekají na zhlédnutí
+    (rozkoukané napřed), seriály (jedna karta na seriál, pustí další díl), zhlédnuté soubory, které jde
+    smazat (i všechny najednou), a úložiště s volným místem."""
     rows = []
     waiting = _download_cards(lib, state, done=False)
     if waiting:
         rows.append({"title": "Stahuje se", "items": waiting})
-    for episodes, name, title in ((False, "Filmy", "Stažené filmy"), (True, "Seriály", "Stažené díly")):
-        kind = "episode" if episodes else "movie"
-        cards = _download_cards(lib, state, episodes=episodes, done=True, sort=_download_sort(kind))
-        count = len(cards)
-        if count > HOME_ROW:
-            cards = cards[:HOME_ROW] + [_card("Všechny", _target("list", "downloads", {"kind": kind}, title),
-                                              "%d položek" % count, icon="download")]
-        if count > 1:
-            cards.insert(0, _download_sort_card(kind))     # je co řadit
-        if cards:
-            rows.append({"title": name, "items": cards})
+    films = _download_cards(lib, state, episodes=False, done=True, sort="unwatched",
+                            pick=lambda entry, video: entry.get("vid") not in state["watched"])
+    every = len([entry for entry in _done_downloads(lib, state, episodes=False)])
+    if len(films) > HOME_ROW:
+        films = films[:HOME_ROW]
+    if every > len(films) or every >= 2:     # všechny i zhlédnuté, a dají se tam seřadit
+        films.append(_card("Všechny stažené filmy", _target("list", "downloads", {"kind": "movie"}, "Stažené filmy"),
+                           _count_text(every, ("film", "filmy", "filmů")), icon="download"))
+    if films:
+        rows.append({"title": "Filmy k zhlédnutí", "items": films})
+    series = _download_series_cards(lib, state)
+    if series:
+        rows.append({"title": "Seriály", "items": series})
+    seen = _download_cards(lib, state, done=True, pick=lambda entry, video: entry.get("vid") in state["watched"])
+    if seen:
+        size = sum(int(entry.get("total") or 0) for entry in _done_downloads(lib, state)
+                   if entry.get("vid") in state["watched"])
+        clean = _target("command", "downloads_delete", {"watched": True})
+        clean["confirm"] = {"title": "Smazat zhlédnuté?", "ok": "Smazat", "text": (
+            "Z disku se smaže %s%s. Filmy a díly, které jste ještě neviděli, zůstanou." % (
+                _count_text(len(seen), ("zhlédnutý soubor", "zhlédnuté soubory", "zhlédnutých souborů")),
+                " (%s)" % _size_text(size) if size else ""))}
+        rows.append({"title": "Zhlédnuté – můžete smazat", "items": [_card(
+            "Smazat všechny zhlédnuté", clean, "Uvolní %s" % _size_text(size) if size else "Uvolní místo na disku",
+            icon="download")] + seen[:HOME_ROW]})
     if not rows:
         rows.append({"title": "Stažené", "hint": True, "items": _hint(
             "Zatím nic staženého", "Podržte OK na filmu nebo dílu a zvolte Stáhnout na disk", "download",
             _target("list", "downloads", {}, "Stahování"))})
-    storage = [_card("Kam stahovat", _target("storage"), "Vybrat disk pro nová stahování", icon="settings")]
+    storage = [_card("Kam stahovat", _target("storage"), _storage_note(state), icon="settings")]
     if any(entry.get("state") == "done" for entry in state["downloads"].values()):
         storage.append(_card("Přesunout vše na jiný disk", _target("move", "download_move", {"all": True}),
                              "Všechny stažené soubory", icon="download"))
     rows.append({"title": "Úložiště", "items": storage})
     return rows
+
+
+def _count_text(count, words):
+    """„1 díl“, „3 díly“, „5 dílů“: ``words`` jsou tvary pro 1, 2–4 a 5+."""
+    return "%d %s" % (count, words[0] if count == 1 else words[1] if 2 <= count <= 4 else words[2])
+
+
+def _storage_note(state):
+    """Podtitul karty Kam stahovat: kolik zabírají stažené soubory a kolik je na disku volno."""
+    used = sum(int(entry.get("total") or 0) for entry in state["downloads"].values() if entry.get("state") == "done")
+    folder = _settings().get("download_dir") or ""
+    free = 0
+    if folder:
+        try:
+            free = shutil.disk_usage(folder).free
+        except OSError:
+            free = 0
+    parts = ["Stažené zabírají %s" % _size_text(used) if used else "", "volno %s" % _size_text(free) if free else ""]
+    return " · ".join(part for part in parts if part) or "Vybrat disk pro nová stahování"
 
 
 def _favorite_rows(lib, state):
@@ -2640,51 +2675,37 @@ def _download_poster(lib, vid, video):
     return ""
 
 
-# Řazení stažených videí: filmy a díly seriálů zvlášť. Volba se pamatuje a platí pro sekci Stažené
-# i pro výpis „Všechny“.
-DOWNLOAD_SORTER = {
-    "movie": (("added", "Naposledy stažené"), ("name", "Podle názvu"), ("new", "Podle roku (nejnovější)"),
-              ("rating", "Podle hodnocení")),
-    "episode": (("added", "Naposledy stažené"), ("name", "Podle seriálu a dílu")),
-}
-DOWNLOAD_KINDS = (("movie", "Filmy"), ("episode", "Díly seriálů"))
+# Řazení výpisu stažených filmů (dlaždice Seřadit ve výpisu „Všechny stažené filmy“); volba se pamatuje.
+DOWNLOAD_SORTER = (("added", "Naposledy stažené"), ("name", "Podle názvu"), ("new", "Podle roku (nejnovější)"),
+                   ("rating", "Podle hodnocení"), ("size", "Podle velikosti (největší)"))
 
 
-def _download_sort(kind, settings=None):
-    saved = (_settings() if settings is None else settings).get("downloads_sort")
-    value = saved.get(kind) if isinstance(saved, dict) else ""
-    return value if value in dict(DOWNLOAD_SORTER[kind]) else DOWNLOAD_SORTER[kind][0][0]
-
-
-def _download_sort_card(kind):
-    """Dlaždice Seřadit na začátku řady nebo výpisu stažených: jak je právě seřazeno."""
-    return _card("Seřadit", _target("choices", "downloads_sorts", {"kind": kind}),
-                 dict(DOWNLOAD_SORTER[kind])[_download_sort(kind)], icon="settings:search")
+def _download_sort(params):
+    """Řazení výpisu: zvolené teď (a zapamatuje se), jinak naposledy zvolené."""
+    wanted = params.get("sort")
+    if wanted in dict(DOWNLOAD_SORTER):
+        if _settings().get("downloads_sort") != wanted:
+            _change_settings(lambda settings: settings.update(downloads_sort=wanted))
+        return wanted
+    saved = _settings().get("downloads_sort")
+    return saved if saved in dict(DOWNLOAD_SORTER) else DOWNLOAD_SORTER[0][0]
 
 
 def downloads_sorts(params):
-    """Nabídka řazení stažených (stejný tvar jako ``prefs_choices``); první je skupina, ze které se přišlo."""
-    first = "episode" if params.get("kind") == "episode" else "movie"
-    groups = []
-    for kind, title in sorted(DOWNLOAD_KINDS, key=lambda item: item[0] != first):
-        current = _download_sort(kind)
-        groups.append({"title": title, "value": dict(DOWNLOAD_SORTER[kind])[current],
-                       "options": [{"title": name, "current": value == current, "params": {"kind": kind, "sort": value}}
-                                   for value, name in DOWNLOAD_SORTER[kind]]})
-    return {"title": "Seřadit stažené", "filters": groups, "reset": None, "apply": "downloads_sort_set"}
+    """Volby dlaždice Seřadit ve výpisu stažených filmů (stejné okno jako Seřadit v ostatních výpisech)."""
+    return app_discover.sort_choices(dict(params, sort=_download_sort({})), DOWNLOAD_SORTER, DOWNLOAD_SORTER[0][0])
 
 
-def downloads_sort_set(params):
-    kind = "episode" if params.get("kind") == "episode" else "movie"
-    sort = str(params.get("sort") or "")
-    if sort not in dict(DOWNLOAD_SORTER[kind]):
-        raise ApiError("Takové řazení neznám.")
-
-    def change(settings):
-        saved = settings.get("downloads_sort")
-        settings["downloads_sort"] = dict(saved if isinstance(saved, dict) else {}, **{kind: sort})
-    _change_settings(change)
-    return {"kind": kind, "sort": sort}
+def _done_downloads(lib, state, episodes=None):
+    """Hotová stažení (ne ta, která se přesouvají); ``episodes`` True/False jen díly / jen filmy."""
+    for entry in state["downloads"].values():
+        if entry.get("state") != "done" or entry.get("move_to"):
+            continue
+        if episodes is not None:
+            video = lib.find_video(entry.get("vid") or "") or {}
+            if (video.get("kind") == "episode") != episodes:
+                continue
+        yield entry
 
 
 def _download_facts(lib, entry, video):
@@ -2713,9 +2734,12 @@ def _download_facts(lib, entry, video):
             int(video.get("episode") or 0))
 
 
-def _download_order(lib, items, videos, sort):
-    """Seřadí stažená videa podle ``sort``; co se teprve stahuje, zůstává napřed (od nejnovějšího)."""
-    if sort not in ("name", "new", "rating"):
+def _download_order(lib, state, items, videos, sort):
+    """Seřadí stažená videa podle ``sort``; co se teprve stahuje, zůstává napřed (od nejnovějšího).
+    ``unwatched``: rozkoukané napřed, pak od naposledy staženého (řada Filmy k zhlédnutí)."""
+    if sort == "unwatched":
+        return sorted(items, key=lambda entry: 0 if entry.get("vid") in state["resume"] else 1)
+    if sort not in ("name", "new", "rating", "size", "episode"):
         return items
     facts = {entry.get("vid"): _download_facts(lib, entry, videos.get(entry.get("vid"))) for entry in items}
 
@@ -2726,14 +2750,108 @@ def _download_order(lib, items, videos, sort):
             return (waiting, -year, name, season, episode)
         if sort == "rating":    # bez hodnocení až na konec
             return (waiting, -rating, name, season, episode)
+        if sort == "size":
+            return (waiting, -int(entry.get("total") or 0), name)
+        if sort == "episode":   # díly jednoho seriálu po sobě
+            return (waiting, season, episode, name)
         return (waiting, name, season, episode, -year)
     return sorted(items, key=key)
 
 
-def _download_cards(lib, state, limit=None, episodes=None, done=None, sort=""):
+def _download_series_cards(lib, state):
+    """Stažené díly seriálů: jedna karta na seriál. Klepnutí pustí díl, kterým se pokračuje (rozkoukaný,
+    jinak první nezhlédnutý); v nabídce jsou všechny stažené díly a smazání zhlédnutých nebo všech."""
+    groups = {}
+    aliases = app_discover.series_aliases(lib)
+    for entry in _done_downloads(lib, state, episodes=True):
+        video = lib.find_video(entry.get("vid") or "")
+        if video:
+            groups.setdefault(app_discover.series_key(lib, video, aliases), []).append((entry, video))
+    cards = []
+    for key, items in groups.items():
+        items.sort(key=lambda item: (item[1].get("season") or 0, item[1].get("episode") or 0))
+        watched = [entry for entry, _video in items if entry.get("vid") in state["watched"]]
+        ahead = [(entry, video) for entry, video in items if entry.get("vid") not in state["watched"]]
+        going = [(entry, video) for entry, video in ahead if entry.get("vid") in state["resume"]]
+        entry, video = (going or ahead or items)[0]
+        title, image = _download_series_name(lib, key, video, items)
+        code = _episode_code(video) if video.get("episode") else video.get("raw_title") or ""
+        if going:
+            note = "Pokračovat %s" % code
+        elif ahead:
+            note = "Další %s" % code
+        else:
+            note = "Vše zhlédnuto"
+        size = sum(int(item[0].get("total") or 0) for item in items)
+        subtitle = " · ".join(part for part in (
+            _count_text(len(items), ("díl", "díly", "dílů")), note) if part)
+        play = _target("play", "play", {"vid": entry["vid"]})
+        menu = [{"title": "Přehrát %s" % code if code else "Přehrát", "target": play},
+                {"title": "Stažené díly (%d)" % len(items), "target": _target(
+                    "list", "downloads", {"kind": "episode", "series": key}, title)}]
+        if watched:
+            gone = _target("command", "downloads_delete", {"watched": True, "series": key})
+            gone["confirm"] = {"title": "Smazat zhlédnuté díly?", "ok": "Smazat", "text": "%s: smaže se %s (%s)." % (
+                title, _count_text(len(watched), ("zhlédnutý díl", "zhlédnuté díly", "zhlédnutých dílů")),
+                _size_text(sum(int(item.get("total") or 0) for item in watched)))}
+            menu.append({"title": "Smazat zhlédnuté díly (%d)" % len(watched), "target": gone})
+        every = _target("command", "downloads_delete", {"series": key})
+        every["confirm"] = {"title": "Smazat všechny díly?", "ok": "Smazat", "text": "%s: smaže se %s (%s)." % (
+            title, _count_text(len(items), ("stažený díl", "stažené díly", "stažených dílů")), _size_text(size))}
+        menu.append({"title": "Smazat všechny stažené díly", "target": every})
+        point = state["resume"].get(entry["vid"])
+        cards.append((0 if going else 1 if ahead else 2, -max(int(item[0].get("added") or 0) for item in items),
+                      _card(title, play, subtitle, image, _percent(point) if going else 0, wide=not image,
+                            watched=not ahead, menu=menu, icon="series")))
+    return [card for _rank, _added, card in sorted(cards, key=lambda item: item[:2])][:HOME_ROW]
+
+
+def _download_series_name(lib, key, video, items):
+    """Název a plakát seriálu ke kartě stažených dílů."""
+    if key.startswith("tv:"):
+        info = app_discover._title_info(lib, "tv", key[3:]) or {}
+        if info.get("title"):
+            poster = info.get("poster") or ""
+            if poster and not poster.startswith("http"):
+                poster = ""
+            return info["title"], poster or next((entry.get("poster") for entry, _video in items if entry.get("poster")), "")
+    meta = (lib.get_meta(video.get("meta_key") or "") or {}) if video.get("meta_key") else {}
+    poster = meta.get("poster") or next((entry.get("poster") for entry, _video in items if entry.get("poster")), "")
+    return _display_title(meta) or video.get("title") or items[0][0].get("title") or "", poster or ""
+
+
+def downloads_delete(params):
+    """Smaže stažené soubory: zhlédnuté (``watched``), jen jednoho seriálu (``series``), nebo obojí."""
+    series, only_watched = str(params.get("series") or ""), bool(params.get("watched"))
+    if not series and not only_watched:
+        raise ApiError("Není jasné, co smazat.")
+    with _library() as lib:
+        state = _state(lib)
+        aliases = app_discover.series_aliases(lib)
+        chosen = []
+        for entry in _done_downloads(lib, state):
+            if only_watched and entry.get("vid") not in state["watched"]:
+                continue
+            if series:
+                video = lib.find_video(entry.get("vid") or "")
+                if not video or video.get("kind") != "episode" or \
+                        app_discover.series_key(lib, video, aliases) != series:
+                    continue
+            chosen.append(entry)
+    size = sum(int(entry.get("total") or 0) for entry in chosen)
+    for entry in chosen:
+        download_remove({"vid": entry["vid"]})
+    if not chosen:
+        return {"message": "Nic ke smazání."}
+    return {"message": "Smazáno: %s%s." % (_count_text(len(chosen), ("soubor", "soubory", "souborů")),
+                                            ", uvolněno %s" % _size_text(size) if size else "")}
+
+
+def _download_cards(lib, state, limit=None, episodes=None, done=None, sort="", pick=None):
     """Karty stažených videí s plakáty; ``episodes`` True/False vybere jen díly seriálů / jen filmy,
     ``done`` True/False jen hotové / jen ty, které se teprve stahují (fronta, chyba, přesun);
-    ``sort`` viz ``DOWNLOAD_SORTER`` (bez něj od naposledy přidaného)."""
+    ``sort`` viz ``DOWNLOAD_SORTER`` a ``_download_order`` (bez něj od naposledy přidaného);
+    ``pick(entry, video)`` vybere jen některá."""
     cards, posters = [], {}
     items = sorted(state["downloads"].values(), key=lambda entry: -(entry.get("added") or 0))
     videos = {entry.get("vid"): lib.find_video(entry.get("vid") or "") for entry in items}
@@ -2742,7 +2860,9 @@ def _download_cards(lib, state, limit=None, episodes=None, done=None, sort=""):
     if done is not None:
         items = [entry for entry in items
                  if (entry.get("state") == "done" and not entry.get("move_to")) == done]
-    items = _download_order(lib, items, videos, sort)
+    if pick is not None:
+        items = [entry for entry in items if pick(entry, videos.get(entry.get("vid")))]
+    items = _download_order(lib, state, items, videos, sort)
     for entry in items[:limit] if limit else items:
         vid = entry.get("vid") or ""
         total = entry.get("total") or 0
@@ -2786,13 +2906,22 @@ def _download_favorite(lib, state, entry, video, poster):
 
 
 def downloads(params):
-    """Stažená videa; ``kind`` ``movie`` / ``episode`` vybere jen filmy / jen díly seriálů."""
+    """Stažená videa; ``kind`` ``movie`` / ``episode`` vybere jen filmy / jen díly seriálů, ``series``
+    jen díly jednoho seriálu (klíč jako ``app_discover.series_key``). Filmy jdou seřadit (``sort``)."""
     episodes = {"movie": False, "episode": True}.get(params.get("kind"))
+    series = str(params.get("series") or "")
     with _library() as lib:
-        cards = _download_cards(lib, _state(lib), episodes=episodes,
-                                sort=_download_sort(params["kind"]) if episodes is not None else "")
-    if episodes is not None and len(cards) > 1:
-        cards.insert(0, _download_sort_card(params["kind"]))
+        state = _state(lib)
+        pick = None
+        if series:
+            aliases = app_discover.series_aliases(lib)
+            pick = lambda entry, video: bool(video) and app_discover.series_key(lib, video, aliases) == series  # noqa: E731
+        sort = _download_sort(params) if episodes is False else "episode" if episodes else ""
+        cards = _download_cards(lib, state, episodes=episodes, sort=sort, pick=pick)
+    if episodes is False and len(cards) > 1:
+        base = {key: value for key, value in params.items() if key not in ("offset", "sort")}
+        cards.insert(0, _card("Seřadit", {"type": "filter", "call": "downloads_sorts", "params": base},
+                              dict(DOWNLOAD_SORTER)[sort], icon="settings:search"))
     title = {False: "Stažené filmy", True: "Stažené díly"}.get(episodes, "Stahování")
     if cards and episodes is None:
         # správa úložiště na konci výpisu: kam se stahuje a přesun stažených souborů mezi disky
@@ -3157,7 +3286,7 @@ ACTIONS.update(app_health.ACTIONS)
 ACTIONS.update(app_guide.ACTIONS)
 ACTIONS.update(app_subtitles.ACTIONS)
 ACTIONS.update({
-    "downloads": downloads, "downloads_sorts": downloads_sorts, "downloads_sort_set": downloads_sort_set,
+    "downloads": downloads, "downloads_sorts": downloads_sorts, "downloads_delete": downloads_delete,
     "download_add": download_add, "download_next": download_next,
     "download_progress": download_progress, "download_finish": download_finish, "download_fail": download_fail,
     "download_remove": download_remove, "update_check": update_check,

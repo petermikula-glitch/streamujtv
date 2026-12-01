@@ -167,10 +167,17 @@ Na stránce titulu je tlačítko „Stáhnout na disk“; u karty je totéž v n
 U seriálu jde stáhnout jednotlivý díl (podržení OK na dílu → „Stáhnout díl na disk“) i celá řada \
 najednou (karta „Stáhnout celou řadu“ na konci řady).
 
-Sekce Stažené v postranní nabídce ukazuje, co se právě stahuje, a stažené filmy a díly seriálů. \
-Pod nimi jsou karty „Kam stahovat“ (výběr disku) a „Přesunout vše na jiný disk“. Dlaždice „Seřadit“ \
-na začátku řady řadí filmy podle toho, kdy jste je stáhli, podle názvu, roku nebo hodnocení, a díly \
-podle seriálu a dílu; volba se pamatuje.
+Sekce Stažené v postranní nabídce je rozdělená podle toho, co se staženým uděláte:
+Stahuje se – co se právě stahuje nebo čeká ve frontě.
+Filmy k zhlédnutí – stažené filmy, které jste ještě neviděli, rozkoukané napřed. Karta „Všechny \
+stažené filmy“ na konci řady ukáže i zhlédnuté; tam je dlaždice Seřadit (podle názvu, roku, \
+hodnocení nebo velikosti) a volba se pamatuje.
+Seriály – jedna karta na seriál. Klepnutí pustí díl, kterým pokračujete; podržení OK nabídne \
+všechny stažené díly a smazání zhlédnutých nebo všech dílů seriálu.
+Zhlédnuté – můžete smazat – co už jste viděli; první karta smaže všechno zhlédnuté najednou a ukáže, \
+kolik místa se uvolní.
+Úložiště – „Kam stahovat“ (výběr disku, s tím, kolik stažené zabírají a kolik je volno) a „Přesunout \
+vše na jiný disk“.
 
 Stažený soubor má při přehrání přednost: hraje z disku, hned a bez internetu.
 

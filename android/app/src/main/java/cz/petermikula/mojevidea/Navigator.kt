@@ -174,7 +174,8 @@ object Navigator {
             AlertDialog.Builder(activity)
                 .setTitle(confirm.optString("title"))
                 .setMessage("${confirm.optString("text")}\n\n$space")
-                .setPositiveButton("Stáhnout") { _, _ -> proceed() }
+                // tlačítko podle toho, co se chystá (stažení řady, smazání zhlédnutých)
+                .setPositiveButton(confirm.optString("ok").ifEmpty { "Stáhnout" }) { _, _ -> proceed() }
                 .setNegativeButton("Zrušit", null)
                 .showStyled()
         }
