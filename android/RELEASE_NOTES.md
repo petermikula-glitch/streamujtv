@@ -1,1 +1,1 @@
-Sekce Stažené: nová dlaždice Seřadit. Filmy jdou seřadit podle toho, kdy jste je stáhli, podle názvu, roku nebo hodnocení, díly podle seriálu a dílu. Volba se pamatuje a platí i ve výpisu Všechny.
+Sekce Stažené nově podle toho, co se staženým uděláte: Filmy k zhlédnutí (rozkoukané napřed), Seriály – jedna karta na seriál, která pustí díl, kterým pokračujete, Zhlédnuté – můžete smazat (i všechno najednou, s tím, kolik místa se uvolní) a Úložiště s volným místem. Řazení je ve výpisu Všechny stažené filmy (název, rok, hodnocení, velikost).
