@@ -32,6 +32,8 @@ Zvuk v mpv podle nastavení z televize (`subtitle_style`): výstup „předat so
 (passthrough Dolby/DTS přes HDMI), „dekóduje aplikace“ = dekóduje mpv, „s tlumenými basy“ = filtr
 `lowshelf`, „Stereo“ = `--audio-channels=stereo`; posun zvuku = `--audio-delay`; noční režim =
 kompresor `acompressor` (stejné hodnoty jako `NightAudioProcessor`).
+Dokud si uživatel výstup nezvolí, Windows verze nechává zvuk dekódovat mpv (`app_extras.AUDIO_OUTPUT_DEFAULT = "pcm"`
+v `app.py`): předaný Dolby/DTS by z reproduktorů, sluchátek ani z monitoru přes HDMI nezazněl.
 
 Hlavní nabídka je stále nahoře (sekce vedle sebe), obsah má celou šířku okna; dlaždice bez plakátu
 (kategorie, nástroje) jsou na šířku přes celé okno. Každé heslo nabídky má rozbalovací podnabídku

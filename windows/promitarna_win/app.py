@@ -98,6 +98,10 @@ def main():
     import app_api   # logika aplikace (stejná jako na Android TV)
     app_api.configure(os.path.join(data, "aplikace"))
     app_api.DRM_PLAYBACK = False     # chráněné pořady ČT se ve Windows nepřehrávají: ani se o ně nežádá
+    import app_extras
+    # zvuk dekóduje přehrávač, dokud si uživatel nezvolí jinak: předaný Dolby/DTS by z reproduktorů
+    # a sluchátek počítače (ani z monitoru přes HDMI) nezazněl
+    app_extras.AUDIO_OUTPUT_DEFAULT = "pcm"
     backend = Backend(app_api, None, None, paths.ui_dir())
     backend.player = Player(backend.call, paths.mpv_path(), conf_dir=data)
     backend.downloads = Downloads(backend.call, os.path.join(data, "Stažené"))

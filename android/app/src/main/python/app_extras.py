@@ -469,8 +469,10 @@ def subtitle_style(params):
     return {"size": size, "background": background, "color": color,
             "rgb": next(rgb for name, _title, rgb in SUBTITLE_COLORS if name == color),
             # výstup zvuku patří k přehrávači stejně jako vzhled titulků: načítá se jedním dotazem
-            "audio_output": settings.get("audio_output") if settings.get("audio_output") in AUDIO_OUTPUTS else "auto",
-            "audio_outputs": [{"id": name, "title": title, "note": note} for name, title, note in AUDIO_OUTPUT_CHOICES],
+            "audio_output": settings.get("audio_output") if settings.get("audio_output") in AUDIO_OUTPUTS
+            else AUDIO_OUTPUT_DEFAULT,
+            "audio_outputs": [{"id": name, "title": title, "note": note + (" (výchozí)" if name == AUDIO_OUTPUT_DEFAULT else "")}
+                              for name, title, note in AUDIO_OUTPUT_CHOICES],
             # posun zvuku vůči obrazu (ms) pro každý výstup zvlášť: soundbar zpožďuje předaný a dekódovaný zvuk různě
             "audio_delays": _audio_delays(settings),
             # noční režim: tišší hlasité scény, hlasitější tiché, výraznější řeč (pro celé zařízení)
@@ -484,12 +486,15 @@ def subtitle_style(params):
 
 # Výstup zvuku přehrávače: co se s prostorovým zvukem (5.1, 7.1) stane, než odejde do televize a soundbaru.
 AUDIO_OUTPUT_CHOICES = (
-    ("auto", "Prostorový – předat soundbaru", "Dolby a DTS dekóduje soundbar (výchozí)"),
+    ("auto", "Prostorový – předat soundbaru", "Dolby a DTS dekóduje soundbar"),
     ("pcm", "Prostorový – dekóduje aplikace", "Když předaný zvuk hučí, vypadává nebo mlčí"),
     ("pcm_soft", "Prostorový s tlumenými basy", "Totéž, basový kanál asi o 8 dB tišeji – když filmy duní"),
     ("stereo", "Stereo", "Dva kanály, výraznější řeč, bez basového kanálu"),
 )
 AUDIO_OUTPUTS = tuple(name for name, _title, _note in AUDIO_OUTPUT_CHOICES)
+# Výchozí výstup, dokud si ho uživatel nezvolí. Televize předává zvuk soundbaru; Windows verze si nastaví
+# „pcm“: počítač má většinou reproduktory nebo sluchátka a předaný Dolby/DTS by na nich mlčel.
+AUDIO_OUTPUT_DEFAULT = "auto"
 
 
 AUDIO_DELAY_MIN, AUDIO_DELAY_MAX, AUDIO_DELAY_STEP = -300, 600, 25   # ms; kladné = zvuk zní později než obraz

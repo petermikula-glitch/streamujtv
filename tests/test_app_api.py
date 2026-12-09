@@ -3361,6 +3361,17 @@ def test_audio_output_offers_ways_to_tame_surround_sound(api):
     assert api("subtitle_style")["audio_output"] == "pcm_soft"
 
 
+def test_windows_decodes_sound_until_the_user_chooses_otherwise(api, monkeypatch):
+    # počítač má reproduktory nebo sluchátka: předaný Dolby/DTS by mlčel, proto ve Windows dekóduje přehrávač
+    monkeypatch.setattr(app_api.app_extras, "AUDIO_OUTPUT_DEFAULT", "pcm")
+    style = api("subtitle_style")
+    assert style["audio_output"] == "pcm"
+    notes = {choice["id"]: choice["note"] for choice in style["audio_outputs"]}
+    assert notes["pcm"].endswith("(výchozí)") and "výchozí" not in notes["auto"]
+    assert api("audio_output_set", mode="auto")["audio_output"] == "auto"       # soundbar si lze zvolit i tak
+    assert api("subtitle_style")["audio_output"] == "auto"
+
+
 DAY = 86400
 
 
